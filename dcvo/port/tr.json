@@ -1,0 +1,82 @@
+{
+ "dir": "",
+ "ram": 16,
+ "images": [
+  [
+   "",
+   "tr/res.bin",
+   "8C010000",
+   "res",
+   0,
+   12
+  ],
+  [
+   "zopen",
+   "blocks/ZOPEN54.bin",
+   "8C270000",
+   "ZOPEN54",
+   20,
+   16
+  ],
+  [
+   "zchrsel",
+   "blocks/ZCHRSEL.bin",
+   "8C270000",
+   "ZCHRSEL",
+   40,
+   4
+  ],
+  [
+   "zgame",
+   "blocks/ZGAME54.bin",
+   "8C270000",
+   "ZGAME54",
+   60,
+   16
+  ],
+  [
+   "ztraining",
+   "blocks/ZTRAINING54.bin",
+   "8C270000",
+   "ZTRAINING54",
+   80,
+   16
+  ],
+  [
+   "zvs",
+   "blocks/ZVS54.bin",
+   "8C270000",
+   "ZVS54",
+   100,
+   16
+  ],
+  [
+   "zcablevs",
+   "blocks/ZCABLEVS54.bin",
+   "8C270000",
+   "ZCABLEVS54",
+   120,
+   16
+  ],
+  [
+   "zending",
+   "blocks/ZENDING54.bin",
+   "8C270000",
+   "ZENDING54",
+   140,
+   16
+  ]
+ ],
+ "hand": {
+  "8c015d20": "024880",
+  "8c015df4": "024950",
+  "8c0167c0": "025360",
+  "8c017150": "025cf0",
+  "8c014f06": "023966",
+  "8c015b42": "0245c2",
+  "8c015c60": "0246c0",
+  "8c19d394": "039b30",
+  "8c19b7d0": "0360d0",
+  "8c060bf4": "060bf4"
+ }
+}

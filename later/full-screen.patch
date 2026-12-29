@@ -1,0 +1,294 @@
+diff --git a/game/mister/PLAY.md b/game/mister/PLAY.md
+index 00c8f87..5f05281 100644
+--- a/game/mister/PLAY.md
++++ b/game/mister/PLAY.md
+@@ -31,13 +31,16 @@ The first start prepares the game's data, which takes a minute or two. After tha
+ | jump (also turns you to your opponent) | both sticks outwards |
+ | crouch, or cut a jump short | both sticks inwards |
+ | frame rate on or off | L1 + R1 + Options |
++| graphics: Pinedra optimised, or like the arcade | L1 + R1 + Create |
+ 
+ **To quit**, open the MiSTer's menu and load another core. The processor's clock goes back to normal by itself.
+ 
+ **Good to know**
+ 
+ - The processor runs at 1000 MHz while you play. For 1200, put a file `clock.txt` containing `1200` into `games/virtualon`.
+-- Not at full speed yet: machine select (about 35-45 frames a second), the first seconds of a fight, and the boss Bradtos.
++- **Graphics.** *Pinedra optimised* (the default) draws distant surfaces from smaller copies of their textures: faster, and a little softer far away. *Like the arcade* draws every texture as the original does; the boss Bradtos then runs at about 30 frames a second instead of 60. Change it at any time with L1 + R1 + Create; the choice is remembered.
++- **Screen.** The picture fills the height of the screen. The cabinet left thin black edges above and below; for those, put a line `screen=cabinet` into `games/virtualon/settings.cfg`.
++- Not quite at full speed: the first seconds of a fight.
+ - Two players (two linked cabinets) is not supported. The ending has not been tested.
+ - If it does not start, look at `games/virtualon/log.txt`.
+ - To remove it, delete `Scripts/virtual-on.sh` and `games/virtualon`.
+diff --git a/game/mister/run.sh b/game/mister/run.sh
+index e591b7e..617f07b 100644
+--- a/game/mister/run.sh
++++ b/game/mister/run.sh
+@@ -47,6 +47,9 @@ fi
+ trap 'kill $pid 2> /dev/null' TERM HUP INT
+ # whole frames: half frames (fields), the default on an interlaced analog output, flicker while the game is below 60
+ export PND_SLOW=1 PND_FFST_SPIN="${PND_FFST_SPIN:-40}" PND_SWAP_CORES="${PND_SWAP_CORES:-1}" PND_HOLD="${PND_HOLD:-0}" PND_VR2=1 PND_WAIT_NAP=100 PND_GAME_RT=4 PND_VR2_FIELD="${PND_VR2_FIELD:-0}"
++# the graphics (optimised or original) and the screen (full or cabinet): Pinedra Collection's file for this game, should it have one; else settings.cfg here (von_mips.c)
++front() { sed -n "s/^$1=\([a-z]*\).*/\1/p" /media/fat/pinedra/settings/virtualon.cfg 2> /dev/null | tail -n 1; }
++export VON_GRAPHICS="${VON_GRAPHICS-$(front graphics)}" VON_SCREEN="${VON_SCREEN-$(front screen)}"
+ ./von.mister --data data --headless "$@" > log.txt 2>&1 &
+ pid=$!
+ wait $pid; s=$?
+diff --git a/game/port/runtime/pnd_hud.c b/game/port/runtime/pnd_hud.c
+index ced0c3e..33e7bf0 100644
+--- a/game/port/runtime/pnd_hud.c
++++ b/game/port/runtime/pnd_hud.c
+@@ -221,6 +221,21 @@ static void graph_line(const float *v, float gx, float gw, float gy0, float gh,
+ /* the panel at the screen's top right, 12 pixels in, as the GL driver's: the frame rate (two decimals) in white, the
+    frame's time beside it, the game thread's CPU time and the core's under them, and the graph: the frames' times in
+    yellow, the CPU's under them as a fainter white line, a faint line at the screen's frame (16.7 ms) */
++static char said[48];                            /* a line for the player, for a few seconds */
++static int say_left;
++void pnd_hud_say(const char *what)
++{
++    snprintf(said, sizeof said, "%s", what);
++    say_left = 180;
++}
++static void draw_said(void)
++{
++    const float s = 0.7f, w = width(s, said) + 24, x0 = (640 - w) / 2, y0 = 120;
++    header(0, PANEL);
++    box(x0, y0, x0 + w, y0 + 34);
++    header(1, WHITE);
++    text(x0 + 12, y0 + 24, s, said);
++}
+ static void draw(void)
+ {
+     char a[32], b[48];
+@@ -240,7 +255,7 @@ static void draw(void)
+         snprintf(b, sizeof b, "CPU %.1f ms", show_cpu);
+     text(x0 + 9, y0 + 43, 0.42f, b);
+     if (hist_n < 2)
+-        goto end;
++        return;
+     float lo, hi;
+     graph_range(&lo, &hi);
+     const float gx = x0 + 9, gw = w - 17, gy0 = y0 + 48, gh = h - 52;
+@@ -253,11 +268,11 @@ static void draw(void)
+     graph_line(hist_cpu, gx, gw, gy0, gh, lo, hi, 1.2f);
+     header(0, YELLOW);
+     graph_line(hist, gx, gw, gy0, gh, lo, hi, 1.6f);
+-end:
+-    {
+-        const uint32_t end[8] = { 0 };
+-        pvr_ta_write32(end);
+-    }
++}
++static void draw_end(void)
++{
++    const uint32_t end[8] = { 0 };
++    pvr_ta_write32(end);
+ }
+ 
+ /* Alt + Print Screen (or the SysRq code a keyboard of its own sends for it, set 2's 0x84; Print Screen itself is E0 7C)
+@@ -302,11 +317,28 @@ static void vram_scan(void)
+     m[128] = 0;
+     fprintf(stderr, "vram_scan %lu %s\n", n, m);
+ }
++static int hud_drew;
++static void hud_draw(void);
+ void pnd_hud_frame(void)
+ {
+     vram_scan();
+     hud_keys();
+-    if (broken || hud_mode() <= 0)
++    /* Virtual-On: the lines above and below the game's 448 black, whatever its surfaces reach (von_worker.c moves these 16 down with the rest) */
++    extern int von_centred(void);
++    const int covers = von_centred();
++    if (covers) {
++        header(0, 0xFF000000u);
++        box(0, -16, 640, 0);
++        box(0, 448, 640, 464);
++    }
++    hud_draw();
++    if (covers || hud_drew)
++        draw_end();
++}
++static void hud_draw(void)
++{
++    hud_drew = 0;
++    if (broken || (hud_mode() <= 0 && !say_left))
+         return;
+     struct timespec ts;
+     clock_gettime(CLOCK_MONOTONIC, &ts);
+@@ -346,10 +378,15 @@ void pnd_hud_frame(void)
+             return;
+         }
+     }
+-    if (acc_n == 0 && show_ms == 0)
+-        return;                                 /* nothing measured yet */
+-    draw();
++    const int figures = hud_mode() > 0 && !(acc_n == 0 && show_ms == 0);      /* (not before anything is measured) */
++    if (figures)
++        draw();
++    const int line = say_left > 0;
++    if (line)
++        say_left--, draw_said();
++    hud_drew = figures || line;
+ }
+ #else
++void pnd_hud_say(const char *what) { (void)what; }
+ void pnd_hud_frame(void) {}
+ #endif
+diff --git a/game/port/runtime/von_mips.c b/game/port/runtime/von_mips.c
+index 5c2af34..ea7c600 100644
+--- a/game/port/runtime/von_mips.c
++++ b/game/port/runtime/von_mips.c
+@@ -9,6 +9,9 @@
+    - Who: a thread of ordinary priority on the worker's core copies; the game thread only looks a header's texture up (von_put) and says what was
+      written (pvr_vram_write). A copy is used when it is whole, and no more from the moment its original is written. The CPU's own stores into
+      texture memory pass no hook: some words of each original are compared about four times a second.
++   - The player's choice (von_graphics): "optimised", with the copies, or "original", every header as the game sent it, as the arcade's chip drew it.
++     Kept in settings.cfg beside the program (graphics=, the form of Pinedra Collection's settings); VON_GRAPHICS, which run.sh sets from
++     Collection's own file for the game if there is one, wins at the start. L1 + R1 + Create changes it at once (platform.c). The copies are made either way, so that a change is seen at once.
+    VON_MIPS=0: off; 2: nothing changed, only what the game uses of texture memory, at the run's end */
+ #define _GNU_SOURCE
+ #include <pthread.h>
+@@ -18,8 +21,46 @@
+ #include <string.h>
+ #include <time.h>
+ #include "machine.h"
++#include "game.h"
+ 
+ int von_mips = -1;
++static int optimised = 1;
++void pnd_hud_say(const char *what);              /* pnd_hud.c */
++
++/* settings.cfg, the form of Pinedra Collection's: a line key=value; its other lines stay */
++static void keep(const char *key, const char *value)
++{
++    char rest[2048] = "", line[128];
++    const size_t n = strlen(key);
++    FILE *f = fopen("settings.cfg", "r");
++    while (f && fgets(line, sizeof line, f))
++        if (!(strncmp(line, key, n) == 0 && line[n] == '=') && strlen(rest) + strlen(line) < sizeof rest) strcat(rest, line);
++    if (f) fclose(f);
++    if ((f = fopen("settings.cfg", "w"))) fprintf(f, "%s%s=%s\n", rest, key, value), fclose(f);
++    fprintf(stderr, "von: %s=%s\n", key, value);
++}
++static int chosen(const char *env, const char *key, const char *other)   /* is it the other than the usual one */
++{
++    const char *e = getenv(env);
++    char line[128];
++    const size_t n = strlen(key);
++    int is = 0;
++    if (e && *e) return strcmp(e, other) == 0;
++    FILE *f = fopen("settings.cfg", "r");
++    while (f && fgets(line, sizeof line, f))
++        if (strncmp(line, key, n) == 0 && line[n] == '=') is = strncmp(line + n + 1, other, strlen(other)) == 0;
++    if (f) fclose(f);
++    return is;
++}
++int von_cabinet(void) { return chosen("VON_SCREEN", "screen", "cabinet"); }     /* von_worker.c: the picture with the cabinet's edges */
++/* game thread: the other of the two, said on the screen and kept */
++void von_graphics_toggle(void)
++{
++    if (von_mips != 1) return;
++    optimised = !optimised;
++    pnd_hud_say(optimised ? "Graphics: Pinedra optimised" : "Graphics: like the arcade");
++    keep("graphics", optimised ? "optimised" : "original");
++}
+ #if defined(__arm__) && PORT_VRAM_SIZE == 0x01000000u
+ #define VRAM64 ((uint8_t *)(uintptr_t)0xA4000000u)
+ #define N 128
+@@ -29,7 +70,7 @@ extern unsigned long port_frames;
+ void pnd_vr2_wc_drain(void);
+ int pnd_vr2_on(void);
+ 
+-static struct room { uint32_t at, end; int closed; } room[] = { { 0xDC0000u, 0x1000000u, 0 }, { 0x590000u, 0x8C0000u, 0 } };
++static struct room { uint32_t at, end; int closed; } room[] = { { 0xDC0000u, GAME_HUD_TEX, 0 }, { 0x590000u, 0x8C0000u, 0 } };
+ #define ROOMS 2
+ enum { EMPTY, WANTED, MAKING, READY, STALE };
+ static struct tex {
+@@ -103,7 +144,7 @@ void von_mips_params(uint32_t *w, uint32_t n)
+         }
+         if (!e) continue;
+         e->used = port_frames;
+-        if (__atomic_load_n(&e->state, __ATOMIC_ACQUIRE) != READY) continue;
++        if (!optimised || __atomic_load_n(&e->state, __ATOMIC_ACQUIRE) != READY) continue;
+         w[2] = (tsp & ~0xF00u) | d_adjust << 8;
+         w[3] = (tcw & ~0x1FFFFFu) | 0x80000000u | e->to >> 3;
+         n_patched++;
+@@ -180,6 +221,7 @@ void von_mips_start(void)
+     const char *e = getenv("VON_MIPS");
+     pthread_t t;
+     von_mips = e ? atoi(e) : 1;
++    optimised = !chosen("VON_GRAPHICS", "graphics", "original");
+     if ((e = getenv("VON_MIPS_D")) && atoi(e) > 0 && atoi(e) < 16) d_adjust = (uint32_t)atoi(e);
+     if (von_mips && !pnd_vr2_on()) von_mips = 0;
+     if (von_mips == 1 && pthread_create(&t, 0, maker, 0) == 0) pthread_detach(t);
+@@ -206,4 +248,6 @@ void von_mips_wrote(uint32_t a, uint32_t n) { (void)a; (void)n; }
+ void von_mips_params(uint32_t *w, uint32_t n) { (void)w; (void)n; }
+ void von_mips_start(void) { von_mips = 0; }
+ void von_mips_report(void) { }
++void von_graphics_toggle(void) { }
++int von_cabinet(void) { return 0; }
+ #endif
+diff --git a/game/port/runtime/von_worker.c b/game/port/runtime/von_worker.c
+index d607fc7..818131b 100644
+--- a/game/port/runtime/von_worker.c
++++ b/game/port/runtime/von_worker.c
+@@ -84,9 +84,45 @@ static uint64_t st_wall, st_cpu, st_runs;
+ unsigned long von_st_jobs, von_st_points, von_st_lit[3], von_st_verts;
+ static void nap(void) { struct timespec t = { 0, 100000 }; nanosleep(&t, 0); }
+ 
+-/* the worker's words to the core's area */
++/* (2026-12-28) The picture in the screen's middle. The game draws 448 lines (its tile clip ends at row 13) and has the board show them from line 16 of
++   the visible ones on (VO_STARTY 52, SPG_VBLANK's 36); the core shows its framebuffer from the top, so all 32 empty lines were at the bottom. Every
++   corner is changed here: "full", the usual one, stretches the 448 lines to all 480 (y times 15/14, drawn so, not scaled afterwards), as a monitor's
++   height was set to; "cabinet" (screen=cabinet in settings.cfg, von_mips.c) moves them 16 down, and pnd_hud.c covers the 16 lines above and below. The
++   clip goes a tile row further. A clip of all 15 rows (a screen of 480 lines) turns it off. VON_CENTRE=0: off. The worker's state here; the game thread's own of the same words in von_centre_look */
++static float by = 480.0f / 448.0f, down_by;      /* y * by + down_by */
++static int centre = -1, half, wide, solid, down;   /* down: the frame is one of 448 lines */
++static inline void lower(uint32_t *w, int i) { float f; memcpy(&f, w + i, 4); f = f * by + down_by; memcpy(w + i, &f, 4); }
++static void lower_all(uint32_t *w, uint32_t n)
++{
++    for (; n--; w += 8) {
++        if (half) {                              /* a parameter's second 32 bytes; a sprite's or a volume's: C's y and D's */
++            if (half == 2 && down) lower(w, 0), lower(w, 3);
++            half = 0;
++            continue;
++        }
++        const uint32_t p = w[0], t = p >> 29;
++        if (t == 7) {
++            if (down) { lower(w, 2); if (solid) lower(w, 5); }
++            half = solid ? 2 : wide;
++        } else if (t == 4 || t == 5) {
++            const uint32_t list = p >> 24 & 7, colour = p >> 4 & 3;
++            solid = t == 5 || list == 1 || list == 3;
++            wide = !solid && colour == 1 && (p & 8);                    /* (float colours with a texture: 64 bytes a vertex) */
++            half = !solid && colour == 2 && (p & 12) == 12;             /* (a face colour and an offset one: 64 bytes) */
++        } else if (t == 1 && w[4] == 0 && w[5] == 0 && w[6] == 19 && (w[7] == 13 || w[7] == 14)) {
++            down = w[7] == 13;
++            w[7] = 14;
++        }
++    }
++}
++/* the game thread's: is the frame it has just sent one of 448 lines (for the covers) */
++static int look_down;
++int von_centred(void) { return centre > 0 && look_down && down_by > 0; }   /* covers wanted */
++
++/* the worker's words to the core's area (in their buffers, which are ours) */
+ void von_emit(const uint32_t *w, uint32_t n)
+ {
++    if (centre > 0) lower_all((uint32_t *)(uintptr_t)w, n);
+     uint32_t room;
+     uint8_t *d = pnd_vr2_ta_next(&room);
+     if (d) {
+@@ -212,6 +248,11 @@ int von_put(const void *data, uint32_t bytes)
+         uint32_t k = RAW_N - s->raw_n;
+         if (k > bytes / 32) k = bytes / 32;
+         memcpy(s->raw[s->raw_n], p, 32 * k);
++        if (centre < 0) { const char *e = getenv("VON_CENTRE"); centre = !von_check && !(e && atoi(e) == 0); extern int von_cabinet(void); if (von_cabinet()) by = 1, down_by = 16; }
++        for (uint32_t i = 0; i < k; i++) {
++            const uint32_t *q = s->raw[s->raw_n + i];
++            if (q[0] >> 29 == 1 && q[4] == 0 && q[5] == 0 && q[6] == 19 && (q[7] == 13 || q[7] == 14)) look_down = q[7] == 13;
++        }
+         von_mips_params((uint32_t *)s->raw[s->raw_n], k);
+         s->raw_n += k, p += 32 * k, bytes -= 32 * k;
+         if (s->raw_n == RAW_N) publish();
