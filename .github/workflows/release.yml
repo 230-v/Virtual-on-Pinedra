@@ -1,0 +1,23 @@
+# Makes the release page for each releases/TAG.md whose tag exists and has no release yet. Text only: no files are attached.
+name: release
+on:
+  push:
+    branches: [main]
+    paths: ['releases/*.md']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for f in releases/*.md; do
+            tag=$(basename "$f" .md); pre=
+            gh release view "$tag" > /dev/null 2>&1 && continue
+            case $tag in *beta*) pre=--prerelease ;; esac
+            gh release create "$tag" --verify-tag $pre --title "$(echo "$tag" | tr - ' ')" --notes-file "$f"
+          done
