@@ -1,4 +1,4 @@
-# Keeps the release page of each releases/TAG.md, and gives the newest one the zip of the MiSTer's files (no game files, no built programs).
+# Keeps the release page of each releases/TAG.md (its first line is the title), and gives the newest one the zip of the MiSTer's files (no game files, no built programs).
 name: release
 on:
   push:
@@ -18,10 +18,13 @@ jobs:
           for f in releases/*.md; do
             tag=$(basename "$f" .md); pre=
             case $tag in *beta*) pre=--prerelease ;; esac
-            title=$(echo "$tag" | tr - ' ')
-            if gh release view "$tag" > /dev/null 2>&1; then gh release edit "$tag" --title "$title" --notes-file "$f"
-            else gh release create "$tag" --verify-tag $pre --title "$title" --notes-file "$f"; fi
+            title=$(sed -n '1s/^# //p' "$f"); sed '1,2d' "$f" > notes.md
+            if gh release view "$tag" > /dev/null 2>&1; then gh release edit "$tag" --title "$title" --notes-file notes.md
+            else gh release create "$tag" --verify-tag $pre --title "$title" --notes-file notes.md; fi
           done
           tag=$(ls releases/*.md | sort -V | tail -n 1 | xargs basename -s .md)
-          game/tools/package.sh --no-programs virtual-on-pinedra-mister-files.zip
-          gh release upload "$tag" --clobber virtual-on-pinedra-mister-files.zip
+          v=${tag#v}; zip=virtual-on-mister-files-${v%-beta}.zip
+          game/tools/package.sh --no-programs "$zip"
+          sha256sum "$zip" > SHA256SUMS
+          gh release upload "$tag" --clobber "$zip" SHA256SUMS
+          gh release delete-asset "$tag" virtual-on-pinedra-mister-files.zip --yes 2> /dev/null || true      # its earlier name
