@@ -7,7 +7,7 @@
 
 ## Make it and play
 
-There is no ready-made download: the finished programs hold the game's own code, translated, so everyone makes theirs from their own game files. On a Linux PC with podman, python3 and zip:
+The zip on the [release page](https://github.com/230-v/Virtual-on-Pinedra/releases) has the MiSTer's scripts and folders, but not the game's two programs: those hold the game's own code, translated, so everyone makes theirs from their own game files. On a Linux PC with podman, python3 and zip:
 
     ./make.sh FOLDER_WITH_THE_ZIPS "YOUR DISC.gdi"
 

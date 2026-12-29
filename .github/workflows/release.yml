@@ -1,4 +1,4 @@
-# Makes the release page for each releases/TAG.md whose tag exists and has no release yet. Text only: no files are attached.
+# Keeps the release page of each releases/TAG.md, and gives the newest one the zip of the MiSTer's files (no game files, no built programs).
 name: release
 on:
   push:
@@ -17,7 +17,11 @@ jobs:
         run: |
           for f in releases/*.md; do
             tag=$(basename "$f" .md); pre=
-            gh release view "$tag" > /dev/null 2>&1 && continue
             case $tag in *beta*) pre=--prerelease ;; esac
-            gh release create "$tag" --verify-tag $pre --title "$(echo "$tag" | tr - ' ')" --notes-file "$f"
+            title=$(echo "$tag" | tr - ' ')
+            if gh release view "$tag" > /dev/null 2>&1; then gh release edit "$tag" --title "$title" --notes-file "$f"
+            else gh release create "$tag" --verify-tag $pre --title "$title" --notes-file "$f"; fi
           done
+          tag=$(ls releases/*.md | sort -V | tail -n 1 | xargs basename -s .md)
+          game/tools/package.sh --no-programs virtual-on-pinedra-mister-files.zip
+          gh release upload "$tag" --clobber virtual-on-pinedra-mister-files.zip
