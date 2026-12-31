@@ -26,6 +26,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 #include "port.h"
 #include "von_worker.h"
 #include "von_clip.h"
@@ -46,6 +49,8 @@ struct slot { uint32_t raw_n, job; uint32_t pad[6]; uint32_t raw[RAW_N][8]; uint
 static struct slot slots[SLOTS] __attribute__((aligned(64)));
 static struct { uint32_t v; } __attribute__((aligned(64))) head, done, out;   /* head: the game thread's; done, and out (its words gone from
                                                    core 1's write buffers): the worker's */
+static uint32_t ring = SLOTS;                    /* how many are used, a power of two (VON_SLOTS). All 1024 are more than the second-level cache: every entry
+                                                   written was a miss, and read again on the other core another (2026-12-29) */
 static struct slot *open_slot;                   /* being filled: slots[head] */
 static int on = -1, stay = 1, late;              /* late: VON_WORKER_LATE=1, with the check: the worker behind on purpose */
 int von_check, von_muted;
@@ -177,7 +182,7 @@ static void *worker(void *arg)
             t0 = now_ns();
             const uint64_t c0 = stats || traced ? cpu_ns() : 0;
             do {
-                struct slot *s = &slots[d % SLOTS];
+                struct slot *s = &slots[d & (ring - 1)];
                 if (s->raw_n) von_emit(s->raw[0], s->raw_n);
                 if (s->job) sent += von_model_run(s->j);
                 __atomic_store_n(&done.v, ++d, __ATOMIC_RELEASE);
@@ -219,6 +224,7 @@ static int start(void)
     { extern int pnd_core(int role); stay = pnd_core(1) == 1; }
     if ((e = getenv("VON_WORKER_STAY"))) stay = atoi(e) != 0;
     late = getenv("VON_WORKER_LATE") != 0;
+    if ((e = getenv("VON_SLOTS")) && atoi(e) >= 16 && atoi(e) <= (int)SLOTS && !(atoi(e) & (atoi(e) - 1))) ring = (uint32_t)atoi(e);
     stats = getenv("VON_WORKER_STATS") != 0;
     traced = getenv("PND_EVLOG") != 0;
     if ((e = getenv("VON_WORKER_CHECK")) && (von_check = atoi(e))) {
@@ -255,11 +261,11 @@ int von_worker_on(void) { return on < 0 ? start() : on; }
 static struct slot *room(void)
 {
     if (open_slot) return open_slot;
-    if (head.v - __atomic_load_n(&done.v, __ATOMIC_ACQUIRE) >= SLOTS) {
+    if (head.v - __atomic_load_n(&done.v, __ATOMIC_ACQUIRE) >= ring) {
         n_full++;
-        while (head.v - __atomic_load_n(&done.v, __ATOMIC_ACQUIRE) >= SLOTS) relax();
+        while (head.v - __atomic_load_n(&done.v, __ATOMIC_ACQUIRE) >= ring) relax();
     }
-    open_slot = &slots[head.v % SLOTS];
+    open_slot = &slots[head.v & (ring - 1)];
     open_slot->raw_n = open_slot->job = 0;
     return open_slot;
 }
@@ -280,7 +286,14 @@ int von_put(const void *data, uint32_t bytes)
         struct slot *s = room();
         uint32_t k = RAW_N - s->raw_n;
         if (k > bytes / 32) k = bytes / 32;
+#if defined(__ARM_NEON)
+        {   /* (mostly one of 32 bytes: no call) */
+            const uint32_t *f = (const uint32_t *)p; uint32_t *t = s->raw[s->raw_n];
+            for (uint32_t i = 0; i < k; i++, f += 8, t += 8) { vst1q_u32(t, vld1q_u32(f)); vst1q_u32(t + 4, vld1q_u32(f + 4)); }
+        }
+#else
         memcpy(s->raw[s->raw_n], p, 32 * k);
+#endif
         if (centre < 0) { const char *e = getenv("VON_CENTRE"); centre = !von_check && !(e && atoi(e) == 0); }
         von_mips_params((uint32_t *)s->raw[s->raw_n], k);
         s->raw_n += k, p += 32 * k, bytes -= 32 * k;
@@ -291,6 +304,25 @@ int von_put(const void *data, uint32_t bytes)
 /* a part of a model: the place for its job, to fill and then to send */
 void *von_job(void) { return room()->j; }
 void von_job_send(void) { open_slot->job = 1; n_jobs++; publish(); }
+/* another game's (day_kernel.c): the place in the queue after the last entry sent, and a wait until all before such a place is worked out */
+uint32_t von_place(void) { return head.v; }
+int von_done_at(uint32_t place) { return (int32_t)(__atomic_load_n(&done.v, __ATOMIC_ACQUIRE) - place) >= 0; }
+/* PND_SHARE=1 (2026-12-30): the game waits for the worker, and the sound, which has the worker's core, is what the worker waits for: after PND_SHARE_US (120) the game sleeps in small
+   pieces, and the sound may come over to its core (platform.c lets it) */
+int von_share(void) { static int on_ = -1; if (on_ < 0) { const char *e = getenv("PND_SHARE"); on_ = e && atoi(e) > 0; } return on_; }
+static void lend(uint64_t since)
+{
+    static int us; if (!us) { const char *e = getenv("PND_SHARE_US"); us = e && atoi(e) > 0 ? atoi(e) : 120; }
+    if (!von_share() || now_us() - since < (uint64_t)us) { relax(); return; }
+    struct timespec t = { 0, 40000 }; nanosleep(&t, 0);
+}
+void von_wait_for(uint32_t place)
+{
+    if ((int32_t)(__atomic_load_n(&done.v, __ATOMIC_ACQUIRE) - place) >= 0) return;
+    const uint64_t t = now_us();
+    while ((int32_t)(__atomic_load_n(&done.v, __ATOMIC_ACQUIRE) - place) < 0) lend(t);
+    us_wait += now_us() - t, n_waits++;
+}
 
 /* all of it done (what ends a frame, begins one, or reads what was sent) */
 void pnd_models_wait(void)
@@ -299,7 +331,7 @@ void pnd_models_wait(void)
     if (open_slot && open_slot->raw_n) publish();
     if (__atomic_load_n(&out.v, __ATOMIC_ACQUIRE) != head.v) {
         const uint64_t t = now_us();
-        while (__atomic_load_n(&out.v, __ATOMIC_ACQUIRE) != head.v) relax();
+        while (__atomic_load_n(&out.v, __ATOMIC_ACQUIRE) != head.v) lend(t);
         us_wait += now_us() - t, n_waits++;
         { extern void pnd_ev(int what, int arg); pnd_ev(16, (int)(now_us() - t)); }
     }
@@ -309,6 +341,7 @@ void pnd_models_wait(void)
         if (want_n != got_n || memcmp(want, got, want_n)) {
             uint32_t i = 0;
             while (i < want_n && i < got_n && !memcmp(want + i, got + i, 4)) i += 4;
+            if (n_diff < 3 && i + 32 <= want_n) { const uint32_t *q = (const uint32_t *)(want + (i & ~31u)); fprintf(stderr, "von_worker check: the whole parameter: %08X %08X %08X %08X %08X %08X %08X %08X\n", q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]); }
             if (++n_diff <= 20) fprintf(stderr, "von_worker check: a frame of %u bytes, the worker's %u, first other at %u: %08X, not %08X\n", want_n, got_n, i, *(uint32_t *)(got + i), *(uint32_t *)(want + i));
         }
         want_n = got_n = 0;

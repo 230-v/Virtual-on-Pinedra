@@ -2,8 +2,10 @@
 
 *Cyber Troopers Virtual-On Oratorio Tangram* running on the MiSTer's own processor, with Pinedra's SPEC VR2 core drawing the graphics. Two versions:
 
-- **Arcade** (NAOMI, ver. 5.66): all 14 machines and all 17 stages run; most fights at or near 60 frames a second.
+- **Arcade** (NAOMI, ver. 5.66): all 14 machines and all 17 stages run, played through to the credits; most fights at or near 60 frames a second.
 - **Dreamcast** (US release): all 14 machines and the whole game with its ending played through; fights at or near 60 frames a second, saving to its memory card, and two players on a split screen.
+
+Both have save states, cheats, a pause and a reset in the MiSTer's menu.
 
 ## Make it and play
 

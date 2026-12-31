@@ -1,7 +1,7 @@
 /* game.h: the addresses of Virtual-On Oratorio Tangram 5.66 (NAOMI, vonot) that the runtime needs */
 #ifndef GAME_H
 #define GAME_H
-#ifdef PORT_DC   /* the Dreamcast version, T13004N 1.000 (dcvo/) */
+#if defined(PORT_DC)   /* the Dreamcast version, T13004N 1.000 (dcvo/) */
 #define GAME_START      0u
 #define GAME_INITSCT    0u
 #define GAME_INITLIBH   0u

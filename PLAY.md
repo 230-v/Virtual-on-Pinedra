@@ -51,7 +51,18 @@ The arcade version's first start prepares the game's data, which takes a minute 
 | Cross | crouch; choose in menus |
 | Options | start |
 
-For two players choose Versus. It has been tested with two played-back pads, not yet with two real ones.
+For two players choose Versus.
+
+**The menu** (MiSTer's OSD, while the game runs; it needs Pinedra Collection's `pinedra` folder on the card)
+
+| Line | What it does |
+|---|---|
+| Cheats | *Invincible* and *One Hit Kills* for each player (P1, P2); *Enemy Idle*: the computer's machine stands still, for training; *Infinite Time*: the round's clock stops. All off to begin with. |
+| Savestate Slot, Save state, Restore state | four save states. On a keyboard: Alt-F1 saves, F1 restores. *Savestates to SDCard: Off* keeps them in memory only, until the MiSTer is switched off. |
+| FPS Counter | the frame rate, on the screen |
+| Region | arcade version only: Japan, USA or Export; the game starts again |
+| Pause | the game stands still until you switch it off again |
+| Reset | starts the game again |
 
 **To quit**, open the MiSTer's menu and load another core. The processor's clock goes back to normal by itself.
 
@@ -60,9 +71,10 @@ For two players choose Versus. It has been tested with two played-back pads, not
 - The processor runs at 1000 MHz while you play. For 1200, put a file `clock.txt` containing `1200` into `games/virtualon`.
 - **Frame rate display.** It follows Pinedra Collection's own setting, *Performance overlay*.
 - **Graphics.** *Pinedra optimised* (the default) draws distant surfaces from smaller copies of their textures: faster, and a little softer far away. *Like the arcade* draws every texture as the original does, in both versions; the boss Bradtos then runs at about 30 frames a second instead of 60. It is chosen before the game starts: a line `graphics=original` (or `graphics=optimised`) in `games/virtualon/settings.cfg` (Dreamcast: `games/virtualon/dc/settings.cfg`), or in `pinedra/settings/virtualon.cfg`, where Pinedra Collection would keep it.
-- Not quite at full speed: the first seconds of a fight.
+- Not quite at full speed: the first seconds of a fight. The slow motion when a machine is destroyed is the game's own.
 - Dreamcast version: the opening film shows about 26 new pictures a second of its 30. Watched on a MiSTer from start to end: it looks right, and the music ends when it should.
-- Arcade version: two players (two linked cabinets) is not supported. The ending has not been tested.
+- Arcade version: two players (two linked cabinets) is not supported. Played through to the credits.
+- Arcade version: restoring a save state takes about 12 seconds. The Dreamcast version's is quick.
 - Dreamcast version: newer than the arcade one. All 14 machines and the whole game with its ending have been played through by the test player. Loading stops the picture for 0.3 to 1.4 seconds; much of that is the pace of the original disc drive. Its memory card is `games/virtualon/dc/save/vmu.bin`: settings, scores and replays are kept there (choose Port A, Socket 1). Copy that file to keep a backup.
 - If one does not start, look at `games/virtualon/log.txt` (arcade) or `games/virtualon/dc/log.txt` (Dreamcast).
 - To remove them, delete `Scripts/virtual-on.sh`, `Scripts/virtual-on-dreamcast.sh` and `games/virtualon`.

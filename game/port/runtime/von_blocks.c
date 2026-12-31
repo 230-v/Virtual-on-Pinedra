@@ -15,6 +15,7 @@ const sh4_tr_fn *sh4_ov_fns;
 u32 sh4_ov_n;
 int sh4_ov_id;
 const char *sh4_ov_name(int id) { (void)id; return "-"; }
+int sh4_ov_at(u32 pc) { (void)pc; return 0; }
 #endif
 #if __has_include("sh4_tr_blocks.h") && defined(GAME_BLOCK_AT)
 #include "sh4_tr.h"
@@ -23,7 +24,59 @@ const uint16_t *sh4_ov_map;
 const sh4_tr_fn *sh4_ov_fns;
 u32 sh4_ov_n;
 int sh4_ov_id;                                   /* the block's place in sh4_tr_blocks + 1; 0: none */
+#if defined(GAME_SUB_AT) && defined(SH4_TR_SUBS)
+/* A second block beside the first (another game: a program for each chapter's bosses beside prg0). The first one's map and functions are copied to a
+   table that reaches to GAME_SUB_END, and the second's are put behind them when it is first called (sh4.c go) and every word translated from it is in RAM as
+   translated. A read from the disc over that place takes them out again (dc_disc.c); no code there runs then, the game waits for the read */
+#define SUB_N ((GAME_SUB_END - SH4_OV_LO) >> 1)
+int von_sub_on;                                  /* 1 + its place in sh4_tr_subs */
+static uint16_t both_map[SUB_N]; static sh4_tr_fn both_fns[SH4_TR_IDX + 1];
+static u32 first_n, first_count;
+_Static_assert(SH4_TR_N_prg0 <= (GAME_SUB_AT - SH4_OV_LO) >> 1, "the first block ends before the second");
+void von_sub_gone(void) { if (von_sub_on) { von_sub_on = 0; sh4_ov_n = first_n; } }
+static void sub_base(int i)                      /* block i of sh4_tr_blocks is there: 0 without a second place */
+{
+    von_sub_on = 0; first_n = 0;
+    if (__builtin_strcmp(sh4_tr_blocks[i].name, "prg0")) return;
+    first_n = sh4_tr_blocks[i].n, first_count = SH4_TR_COUNT_prg0 + 1;
+    __builtin_memcpy(both_map, sh4_tr_blocks[i].map, first_n * 2);
+    __builtin_memcpy(both_fns, sh4_tr_blocks[i].fns, first_count * sizeof both_fns[0]);
+    sh4_ov_map = both_map, sh4_ov_fns = both_fns;
+}
+static void sub_put(int i);
+void von_sub_find(void)
+{
+    extern unsigned long port_frames;
+    if (!first_n || von_sub_on) return;
+    for (int i = 0; i < SH4_TR_SUBS; i++) {
+        if (sh4_tr_subs[i].verify()) { sub_put(i); return; }
+    }
+}
+static void sub_put(int i)
+{
+    extern unsigned long port_frames;
+    {
+        if (first_count + sh4_tr_subs[i].count > SH4_TR_IDX + 1) { fprintf(stderr, PORT_NAME ": too many functions for %s\n", sh4_tr_subs[i].name); return; }
+        for (u32 k = first_n; k < SUB_N; k++) both_map[k] = SH4_TR_CKPT;
+        const u32 at = (sh4_tr_subs[i].lo - SH4_OV_LO) >> 1;
+        for (u32 k = 0; k < sh4_tr_subs[i].n && at + k < SUB_N; k++) {
+            const unsigned w = sh4_tr_subs[i].map[k];
+            if (at + k >= first_n) both_map[at + k] = (uint16_t)(w & SH4_TR_IDX ? (w & ~SH4_TR_IDX) | ((w & SH4_TR_IDX) + first_count) : w);
+        }
+        __builtin_memcpy(both_fns + first_count, sh4_tr_subs[i].fns, sh4_tr_subs[i].count * sizeof both_fns[0]);
+        sh4_ov_n = SUB_N, von_sub_on = i + 1;
+        if (getenv("VON_BLOCKS")) fprintf(stderr, PORT_NAME ": frame %lu: beside it %s\n", port_frames, sh4_tr_subs[i].name);
+        return;
+    }
+}
+int sh4_ov_at(u32 pc) { return pc >= GAME_SUB_AT && pc < GAME_SUB_END ? von_sub_on ? 100 + von_sub_on : 0 : sh4_ov_id; }
+const char *sh4_ov_name(int id) { return id > 100 ? sh4_tr_subs[id - 101].name : id ? sh4_tr_blocks[id - 1].name : "-"; }
+#else
+int von_sub_on;
+void von_sub_find(void) { }
+int sh4_ov_at(u32 pc) { (void)pc; return sh4_ov_id; }
 const char *sh4_ov_name(int id) { return id ? sh4_tr_blocks[id - 1].name : "-"; }
+#endif
 static int loading;
 const char *von_block_name(void) { return sh4_ov_id ? sh4_tr_blocks[sh4_ov_id - 1].name : ""; }
 int von_block_is_title(void) { return sh4_ov_id && !__builtin_strncmp(sh4_tr_blocks[sh4_ov_id - 1].name, "ZOPEN", 5); }
@@ -35,18 +88,52 @@ void von_block_event(u32 at)
     extern unsigned long port_frames;
     static int log_ = -1;
     if (log_ < 0) log_ = getenv("VON_BLOCKS") != 0;
-    if (at == GAME_BLOCK_LOADER) { sh4_ov_n = 0; sh4_ov_id = 0; loading = 1; return; }
+    if (at == GAME_BLOCK_LOADER) { sh4_ov_n = 0; von_sub_on = 0; sh4_ov_id = 0; loading = 1; return; }
     if (!loading) return;
     for (unsigned i = 0; i < sizeof sh4_tr_blocks / sizeof sh4_tr_blocks[0]; i++)
         if (sh4_tr_blocks[i].verify()) {
             sh4_ov_map = sh4_tr_blocks[i].map, sh4_ov_fns = sh4_tr_blocks[i].fns, sh4_ov_n = sh4_tr_blocks[i].n;
             loading = 0;
             sh4_ov_id = (int)i + 1;
+#if defined(GAME_SUB_AT) && defined(SH4_TR_SUBS)
+            sub_base((int)i);
+#endif
             if (log_) fprintf(stderr, PORT_NAME ": frame %lu: code block %s\n", port_frames, sh4_tr_blocks[i].name);
             return;
         }
     fprintf(stderr, PORT_NAME ": frame %lu: the code block loaded is none of the translated ones: interpreted\n", port_frames);
 }
+#ifdef PORT_STATES
+/* save states (state.c): which blocks lie there, by name (the game writes into its code's place, so it could not be told from RAM later) */
+void st_do(void *p, uint32_t n);
+int st_loading(void);
+void von_blocks_state(void)
+{
+    char name[2][32] = { "", "" }; int l = loading;
+    if (sh4_ov_id) snprintf(name[0], 32, "%s", sh4_tr_blocks[sh4_ov_id - 1].name);
+#if defined(GAME_SUB_AT) && defined(SH4_TR_SUBS)
+    if (von_sub_on) snprintf(name[1], 32, "%s", sh4_tr_subs[von_sub_on - 1].name);
+#endif
+    st_do(name, sizeof name); st_do(&l, sizeof l);
+    if (!st_loading()) return;
+    loading = l; sh4_ov_n = 0; sh4_ov_id = 0; von_sub_on = 0;
+    for (unsigned i = 0; name[0][0] && i < sizeof sh4_tr_blocks / sizeof sh4_tr_blocks[0]; i++)
+        if (!__builtin_strcmp(sh4_tr_blocks[i].name, name[0])) {
+            sh4_ov_map = sh4_tr_blocks[i].map, sh4_ov_fns = sh4_tr_blocks[i].fns, sh4_ov_n = sh4_tr_blocks[i].n, sh4_ov_id = (int)i + 1;
+#if defined(GAME_SUB_AT) && defined(SH4_TR_SUBS)
+            sub_base((int)i);
+            for (int k = 0; name[1][0] && k < SH4_TR_SUBS; k++) if (!__builtin_strcmp(sh4_tr_subs[k].name, name[1])) sub_put(k);
+#endif
+        }
+    fprintf(stderr, "state: code blocks: %s %s\n", sh4_ov_name(sh4_ov_id), name[1]);
+}
+#endif
+#else
+void von_block_event(u32 at) { (void)at; }
+const char *von_block_name(void) { return ""; }
+int von_block_is_title(void) { return 0; }
+int von_block_is_game(void) { return 0; }
+#endif
 #ifdef SH4_TR_CHECK
 /* the checker's child (sh4_tr.c): RAM as a copy of its own at every mirror, as pnd_check.c's child makes one */
 #include <fcntl.h>
@@ -54,8 +141,10 @@ void von_block_event(u32 at)
 #include <sys/mman.h>
 #include <unistd.h>
 int memfd_create(const char *, unsigned);
+int sh4_tr_child;                                /* this process is the check's helper: it never touches the window (platform.c) */
 void sh4_tr_check_child(void)
 {
+    sh4_tr_child = 1;
     static const uint32_t at[] = {0x0C000000u, 0x8C000000u, 0xAC000000u, 0x2C000000u, 0x4C000000u, 0x6C000000u,
 #ifdef PORT_DC
                                   0x8D000000u, 0x8E000000u, 0x8F000000u, 0x0D000000u, 0x0E000000u, 0x0F000000u,
@@ -73,10 +162,4 @@ void sh4_tr_check_child(void)
     signal(SIGALRM, SIG_DFL);
     alarm(5);                                    /* a call that waits for one of the port's threads: not compared */
 }
-#endif
-#else
-void von_block_event(u32 at) { (void)at; }
-const char *von_block_name(void) { return ""; }
-int von_block_is_title(void) { return 0; }
-int von_block_is_game(void) { return 0; }
 #endif

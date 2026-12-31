@@ -58,7 +58,7 @@ def walk(start):
     if bad: return None, 0, 0, 0, 'data in code'
     return reach, data, calls, pools, None
 funcs, covered = {}, {}            # start -> (reach, data)   ;  address -> owner
-queue = [(int(x, 16), 'seed') for x in a.seed]
+queue = [(int(x, 16), 'seed') for x in a.seed]; guesses = []
 runs = set()
 for f in a.prof:
     for l in open(f):
@@ -80,12 +80,12 @@ def add(p, how):
         for k in range(0, z, 2): covered[d + k] = (p, 'data')
     for t in r[2]: queue.append((t, 'call'))
     for v in r[3]:
-        v = v & 0x1FFFFFFF if v >> 29 in (0, 4, 5) else 0
-        if base <= v < end and not v & 1: queue.append((v, 'constant'))
+        v = v & 0x1FFFFFFF | base & 0xE0000000 if v >> 29 in (0, 4, 5) else 0       # (2026-12-29: without the base's own top bits none was ever followed at 8C......)
+        if base <= v < end and not v & 1: guesses.append((v, 'constant'))
     return True
 def drain():
-    while queue:
-        p, h = queue.pop(); add(p, h)
+    while queue or guesses:                                      # the certain ones first: a constant may point into a function not yet walked, and would cut it in two
+        p, h = (queue or guesses).pop(); add(p, h)
 drain()
 while True:
     n = len(funcs)
@@ -102,8 +102,8 @@ while True:
     if len(funcs) == n:
         for i in range(0, len(exe) - 3, 4):
             v = struct.unpack_from('<I', exe, i)[0]
-            if v >> 29 in (0, 4, 5) and base <= v & 0x1FFFFFFF < end and not v & 1 and base + i not in covered:
-                v &= 0x1FFFFFFF
+            if v >> 29 in (0, 4, 5) and base <= (v & 0x1FFFFFFF | base & 0xE0000000) < end and not v & 1 and base + i not in covered:
+                v = v & 0x1FFFFFFF | base & 0xE0000000
                 if v not in covered and v not in funcs: 
                     # weak evidence: the function must begin as compiled ones do or stand right behind known code
                     if (w(v) & 0xFF0F) == 0x2F06 or w(v) == 0x4F22 or any(v - k in covered for k in (2, 4, 6)): add(v, 'constant')

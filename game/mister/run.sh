@@ -52,13 +52,32 @@ export PND_SLOW=1 PND_FFST_SPIN="${PND_FFST_SPIN:-40}" PND_SWAP_CORES="${PND_SWA
 # the graphics, optimised or original: Pinedra Collection's file for this game, should it have one; else settings.cfg here (von_mips.c)
 front() { sed -n "s/^$1=\([a-z]*\).*/\1/p" /media/fat/pinedra/settings/virtualon.cfg 2> /dev/null | tail -n 1; }
 export VON_GRAPHICS="${VON_GRAPHICS-$(front graphics)}"
+# the game's lines in MiSTer's OSD (osd.txt), put there by Pinedra Collection's tool as it does for its own games
+# (pinedrad.sh osd_lines, osd_rest); started by Collection itself they are there already. Without the tool: none
+if [ -z "$PND_OSD_MAP" ] && [ -f osd.txt ] && [ -f /media/fat/pinedra/pinedra_osd.py ]; then
+    lo=$(devmem 0x31000058 32 2> /dev/null); hi=$(devmem 0x3100005C 32 2> /dev/null)
+    printf '%s\n' 'P1,Video;' 'P1-,Set in Pinedra Collection;' 'P1-,(Settings: Display);' '-;' 'J,A,B,X,Y,L,R,Select,Start,L2,R2,L3,R3;' 'jn,A,B,X,Y,L,R,Select,Start;' \
+        "V,v$(( ${hi:-0} & 0xFFFF )).$(( ${lo:-0} >> 16 & 0xFFFF )).$(( ${lo:-0} & 0xFFFF ));" > /tmp/von_osd_rest
+    o=osd.txt; [ "$1" = dc ] && { o=/tmp/von_osd_dc.txt; sed '/^\[System\]/,$d' osd.txt > $o; }        # (the region is the arcade board's)
+    python3 osd_put.py $o /tmp/von_osd_rest > /tmp/von_osd 2> /tmp/von_osd_err || : > /tmp/von_osd
+    while IFS= read -r l; do case $l in PND_OSD_*=*) export "$l" ;; esac; done < /tmp/von_osd
+    echo "run.sh: OSD lines: ${PND_OSD_MAP:-none} $(cat /tmp/von_osd_err)"
+fi
 # "dc" first: the Dreamcast version, in dc/ here with the disc's .gdi and its tracks in dc/disc/; its memory card is dc/save/vmu.bin
-DATA="--data data"
-[ "$1" = dc ] && { shift; cd dc || exit 1; mkdir -p save; DATA="--data disc --vmu save"; }
-./von.mister $DATA --headless "$@" > log.txt 2>&1 &
-pid=$!
-wait $pid; s=$?
-kill -0 $pid 2> /dev/null && { wait $pid; s=$?; }
+SAVE=${SAVE:-save}                             # (another folder for tests: SAVE=DIR)
+DATA="--data data"; V=arcade
+[ "$1" = dc ] && { shift; cd dc || exit 1; mkdir -p "$SAVE"; DATA="--data disc --vmu $SAVE"; V=dc; }
+while :; do
+    ./von.mister $DATA --headless "$@" > log.txt 2>&1 &
+    pid=$!
+    wait $pid; s=$?
+    kill -0 $pid 2> /dev/null && { wait $pid; s=$?; }
+    case $s in
+    9) unset STATE_LOAD; echo "run.sh: reset" ;;                  # "Reset" in the OSD (aim.c): once more
+    10) STATE_LOAD="$(cat /tmp/$([ $V = dc ] && echo dcvo || echo von)_load)"; export STATE_LOAD; echo "run.sh: $STATE_LOAD" ;;     # "Restore state" (state.c)
+    *) break ;;
+    esac
+done
 back
 echo "run.sh: the game ended with $s; ARM $(clock 0) MHz"
 [ "$s" = 3 ] || core /media/fat/menu.rbf      # 3: another core was loaded already

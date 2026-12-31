@@ -196,7 +196,7 @@ void interp_restore(void);
 /* SH4_PROF=FILE: where the interpreted program is, sampled at every safe point (each 256th instruction): a count for
    every address of RAM's first 4 MB (the program), written to FILE at the end as "address count" lines
    (tools/10-port/interp_prof.py sums them by function). SH4_PROF_FROM=N: only from frame N on */
-#define PROF_SPAN 0x00400000u
+#define PROF_SPAN 0x01000000u
 static uint32_t *prof;
 static int prof_asked = -1;
 static unsigned long prof_from;

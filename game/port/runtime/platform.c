@@ -11,6 +11,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include "aim.h"
 #include <time.h>
 #include <math.h>
 #include <stdlib.h>
@@ -169,11 +170,14 @@ static void read_controller(void)
         for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++) if (k[map[i].k]) on[n] |= map[i].dc;
         x[n] = k[SDL_SCANCODE_J] ? -128 : k[SDL_SCANCODE_L] ? 127 : 0, y[n] = k[SDL_SCANCODE_I] ? -128 : k[SDL_SCANCODE_K] ? 127 : 0;
         l[n] = k[SDL_SCANCODE_A] ? 255 : 0, r[n] = k[SDL_SCANCODE_S] ? 255 : 0;
-        n++;
+        /* beside a pad the keyboard is a second player only once one of its keys was pressed: it always was one, and the game then waited for that
+           player in its controller menu, with no way out (2026-12-30) */
+        static int used; used |= on[n] || x[n] || y[n] || l[n] || r[n];
+        if (!n || used) n++;
     }
-    on[0] |= port_keys_held(port_frames);
-    dc_pad(0, 1, on[0], x[0], y[0], l[0], r[0]);
-    dc_pad(1, n > 1, on[1], x[1], y[1], l[1], r[1]);
+    { extern unsigned long port_keys_idle(void); on[0] |= port_keys_held(port_frames + port_keys_idle()); }
+    int there[2] = { 1, n > 1 };
+    for (int i = 0; i < 2; i++) dc_pad(i, there[i], on[i], x[i], y[i], l[i], r[i]);
 }
 #else
 static void read_controller(void)
@@ -407,7 +411,18 @@ static int SDLCALL sound_thread(void *arg)
     static int16_t buf[256 * 2];
     uint64_t start = SDL_GetTicksNS(), made = 0;
     for (;;) {
-        port_mix(buf, 256);
+        /* (2026-12-29) in turns of PND_SOUND_TURN samples (16 to 256), the vertices' worker, of the same rank, let in between: another game's game thread
+           waited 0.9 ms a picture for a worker held up by whole turns of 2.2 ms */
+        static int turn;
+        if (!turn) {
+            const char *e = getenv("PND_SOUND_TURN");
+            turn = e ? atoi(e) : 256;
+            if (turn < 16 || turn > 256 || 256 % turn) turn = 256;
+        }
+        for (int i = 0; i < 256; i += turn) {
+            port_mix(buf + 2 * i, turn);
+            if (turn < 256) sched_yield();
+        }
         made += 256;
         static int dbg_audio = -1;               /* (read once) */
         if (dbg_audio < 0)
@@ -440,6 +455,10 @@ static int SDLCALL sound_thread(void *arg)
                the end of its turn, and over the worker only while less than PND_SOUND_LOW ms (12; 0: never) are in hand, to 5 ms more */
             static int low = -1, over = -1;
             if (low < 0) { const char *e = getenv("PND_SOUND_LOW"), *g = getenv("PND_GAME_RT"); low = e ? atoi(e) : 12; if (!g || atoi(g) < WORKER_PRIORITY + 2) low = 0; }
+            {   /* PND_SHARE=1 (von_worker.c lend): on the game's core too, where the game leaves it (its rank is the higher) */
+                static int both; extern int von_share(void) __attribute__((weak));
+                if (!both) { both = 1; if (von_share && von_share()) { cpu_set_t c; CPU_ZERO(&c); CPU_SET(0, &c); CPU_SET(1, &c); pthread_setaffinity_np(pthread_self(), sizeof c, &c); } }
+            }
             const int64_t hand = ((int64_t)(due - now)) / 1000000;
             const int want = hand < low ? 1 : hand > low + 5 ? 0 : over;
             if (low && want >= 0 && want != over) {
@@ -588,6 +607,22 @@ static void screenshot(int w, int h)
     fprintf(stderr, PORT_NAME ": frame %lu saved to %s\n", port_frames, name);
 }
 
+/* another game draws nothing while it is paused (the picture stands), and the pad is read at a picture's end: so
+   when two V-blanks have gone by without one, it is read here, once a V-blank, on the game's thread at a safe point */
+static unsigned long idle_from, idle_frame, idle_seen; static unsigned long keys_idle;     /* keys_idle: --keys counts V-blanks after 2 s without a picture */
+unsigned long port_keys_idle(void) { return keys_idle; }
+void port_idle_pad(void)
+{
+    extern unsigned long port_vsyncs;
+    const unsigned long v = port_vsyncs;
+    if (idle_frame != port_frames) { idle_frame = port_frames, idle_from = idle_seen = v; return; }
+    if (v == idle_seen || v - idle_from < 2) return;
+    idle_seen = v;
+    if (v - idle_from > 120) keys_idle++;
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) if (e.type == SDL_EVENT_QUIT) exit(0);
+    read_controller();
+}
 /* the end of a frame (pvr.c's render start): draw, show, read the controller */
 void port_boot_step(void) __attribute__((weak));   /* boot.c, where a game has one: its debug step, once a frame */
 
@@ -616,6 +651,7 @@ static void prof_sig(int sig, siginfo_t *si, void *ctx)
         /* Pinedra (local, ct_speed13.py): the interrupted code's link register (inside the C library's system call
            stub: the function that made the call) */
         prof_buf[n].target = port_fault_target, prof_buf[n].lr = (uint32_t)((ucontext_t *)ctx)->uc_mcontext.arm_lr;
+        { extern volatile int pnd_ev_last; if (pnd_ev_last) prof_buf[n].lr = (uint32_t)pnd_ev_last; }      /* with PND_EVLOG: the last event; 256: past the last list, before the next picture */
     }
 }
 void port_prof_write(void)
@@ -649,8 +685,8 @@ static void prof_start(void)
         ev.sigev_notify = SIGEV_THREAD_ID, ev.sigev_signo = SIGPROF;
         ev._sigev_un._tid = (int)prof_tid;
         timer_t t;
-        struct itimerspec every = {{0, 1000000}, {0, 1000000}};
-        if (timer_create(CLOCK_THREAD_CPUTIME_ID, &ev, &t) == 0 && timer_settime(t, 0, &every, 0) == 0) return;
+        struct itimerspec every = {{0, 250000}, {0, 250000}};
+        if (timer_create(getenv("PND_PROF_WALL") ? CLOCK_MONOTONIC : CLOCK_THREAD_CPUTIME_ID, &ev, &t) == 0 && timer_settime(t, 0, &every, 0) == 0) return;
         fprintf(stderr, "prof: no timer for the game thread alone\n");
     }
     struct itimerval it = {{0, 1000}, {0, 1000}};
@@ -661,8 +697,10 @@ void port_prof_write(void) {}
 static void prof_start(void) {}
 #endif
 
+extern int sh4_tr_child __attribute__((weak));   /* von_blocks.c, the checking program only */
 void port_frame_end(void)
 {
+    if (&sh4_tr_child && sh4_tr_child) _exit(92);    /* a picture's end inside a checked call: not compared */
     unsigned game = port_host_fp_enter();
     if (port_boot_step)
         port_boot_step();
@@ -719,6 +757,17 @@ void port_frame_end(void)
     extern void port_models_frame_end(void);
     port_models_frame_end();
     port_frames++;
+#ifndef PORT_ARM
+    {   /* PND_RAM_DUMP=N,FILE: every N frames RAM's 16 MB to FILE_<frame>.bin (for finding code that is loaded) */
+        static const char *d; static unsigned long ev; static int asked;
+        if (!asked) { asked = 1; d = getenv("PND_RAM_DUMP"); if (d) { ev = strtoul(d, 0, 10); d = strchr(d, ','); if (d) d++; } }
+        if (d && ev && port_frames % ev == 0) {
+            char b[256]; snprintf(b, sizeof b, "%s_%lu.bin", d, port_frames);
+            FILE *f = fopen(b, "wb");
+            if (f) { fwrite((const void *)(uintptr_t)0x8C000000u, 1, 0x1000000, f); fclose(f); }
+        }
+    }
+#endif
     {   /* Pinedra (2026-12-15): the floats of the frame by the game's mode (naomi_stubs.c) */
         extern void pnd_fast_frame(void) __attribute__((weak));
         if (pnd_fast_frame)

@@ -218,6 +218,13 @@ void port_game_irq(int evt);           /* game.c */
 
 /* run the handlers of the interrupts the status register lets through, one after another */
 extern int pnd_check_child;                  /* a check's child (pnd_check.c, PORT_CHECK) takes no interrupts */
+/* for the watchdog: what keeps an interrupt from the game */
+int hw_say(char *to, int n)
+{
+    int evt = 0, level = pending_level(&evt);
+    return snprintf(to, (size_t)n, "sr %08X, ist %08X, masks 2: %08X 4: %08X 6: %08X, pending level %d event %03X, host depth %d, vbr %08X\n", port_sr, ist_nrm,
+                    REG(0xA05F6910u), REG(0xA05F6920u), REG(0xA05F6930u), level, evt, port_host_depth, PORT_ENTRY ? interp_get_vbr() : 0);
+}
 void hw_deliver(void)
 {
     if (in_interrupt || port_host_depth || pnd_check_child)
@@ -1011,6 +1018,33 @@ static uint64_t line_next(uint64_t t, uint32_t line)
 static volatile uint64_t vb_in_next, vb_out_next, rtc_next;   /* Pinedra (local): the V-blank lines' next beginnings; the
                                                                  sound chip's clock's next refresh */
 
+/* (2026-12-29) A picture a little late: the timer's V-blank waits for the game, PND_VB_HOLD us at most, until it is in its wait for it. A game that is done 1 ms too
+   late lost a whole field before: now the V-blank comes 1 ms late, and the next one at its old time, so what the busy pictures took the easy ones give back. The count
+   of V-blanks stays the clock's. 0: off (every program but another game) */
+extern volatile int von_idle;                     /* 1: the game is in its wait (pnd_speed.c) */
+unsigned long vb_held;                            /* V-blanks that came late so */
+static uint64_t vb_hold_ns(void)
+{
+    static int64_t ns = -1;
+    if (ns < 0) {
+        const char *e = getenv("PND_VB_HOLD");
+        ns = (e ? atol(e) : 0) * 1000ll;
+        if (ns < 0 || ns > 12000000) ns = 0;
+    }
+    return (uint64_t)ns;
+}
+/* the game is in its wait already while its lists still go out by DMA, one after another, 1 to 2 ms: most late pictures were late there by 0.1 to 1 ms */
+volatile int pnd_lists_open;                      /* a list has ended, the last kind (3) not yet (pvr.c) */
+/* and the end of a list or of its DMA (bits 7 to 10, 21, 19) must have reached the game's handler before the V-blank does: the game looks at the V-blank whether all is sent */
+static int ends_pending(void)
+{
+    const uint32_t bits = 0x00280780u;
+    if (ist_nrm & bits & (REG(0xA05F6930u) | REG(0xA05F6920u) | REG(0xA05F6910u))) return 1;
+    for (int i = 0; i < ndue; i++) if (bits >> due[i].bit & 1) return 1;
+    return 0;
+}
+static int vb_wait(uint64_t t) { return t >= vb_in_next && (!von_idle || pnd_lists_open || ends_pending()) && t - vb_in_next < vb_hold_ns(); }
+
 static void on_tick(int sig)
 {
     (void)sig;
@@ -1030,7 +1064,10 @@ static void on_tick(int sig)
         t0 = t - (uint64_t)VBLANK_IN_LINE * FRAME_NS / LINES - takes * FRAME_NS;
         vb_out_next = line_next(t, VBLANK_OUT_LINE);
     }
-    if (take < 0 ? t >= vb_in_next : take > 0) {
+    const int hold = take < 0 && vb_wait(t);
+    if (hold) ;
+    else if (take < 0 ? t >= vb_in_next : take > 0) {
+        if (take < 0 && t - vb_in_next > 300000) vb_held++;
         { extern void pnd_ev(int what, int arg); pnd_ev(14, 0); }     /* Pinedra (local, ct_speed13.py, PND_EVLOG) */
         hw_raise(3);
 #ifdef PORT_DC
@@ -1039,7 +1076,7 @@ static void on_tick(int sig)
         port_vsyncs++;
         vb_in_next = line_next(t, VBLANK_IN_LINE);
     }
-    if (t >= vb_out_next) {
+    if (t >= vb_out_next && !hold) {
         hw_raise(4);
         vb_out_next = line_next(t, VBLANK_OUT_LINE);
     }
@@ -1067,7 +1104,8 @@ static int tick_due(uint64_t t)
 {
     extern int pnd_vr2_vblank_due(void);   /* Pinedra (local, ct_field.py) */
     int take = pnd_vr2_vblank_due();
-    if ((take < 0 ? t >= vb_in_next : take > 0) || t >= vb_out_next || t >= rtc_next)
+    const int hold = take < 0 && vb_wait(t);
+    if ((!hold && ((take < 0 ? t >= vb_in_next : take > 0) || t >= vb_out_next)) || t >= rtc_next)
         return 1;
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     for (int i = 0; i < ndue; i++)
@@ -1243,5 +1281,36 @@ int __wrap_kmiQueryFinishDMA(int id)
     if (r == 1)
         pnd_due_hits++;
     return r;
+}
+#endif
+#ifdef PORT_STATES                               /* save states (state.c) */
+void st_do(void *p, uint32_t n);
+int st_loading(void);
+/* the pause (state.c): ~0: no tick from now on; else on again, every time that much later */
+void hw_clocks_on(uint64_t on)
+{
+    if (on == ~0ull) { tick_busy = 1; return; }
+    t0 += on; vb_in_next += on; vb_out_next += on; rtc_next += on; last_tick += on;
+    for (int i = 0; i < 3; i++) tmu[i].base_t += on;
+    for (int i = 0; i < ndue; i++) due[i].at += on;
+    tick_busy = 0;
+}
+void hw_state(void)
+{
+    const int busy = tick_busy;
+    tick_busy = 1;
+    uint32_t nrm = ist_nrm, ext = ist_ext, err = ist_err; int n = ndue; uint64_t vi = vb_in_next, vo = vb_out_next, rt = rtc_next, vs = port_vsyncs, was = now_ns();
+    const uint64_t here = was;
+    st_do(&was, 8); st_do(&t0, sizeof t0); st_do(&vs, 8); st_do(&vi, 8); st_do(&vo, 8); st_do(&rt, 8); st_do((void *)&last_tick, sizeof last_tick);
+    st_do(tmu, sizeof tmu); st_do(due, sizeof due); st_do(&n, 4); st_do(&nrm, 4); st_do(&ext, 4); st_do(&err, 4);
+    st_do(hw_sq_kept, sizeof hw_sq_kept); st_do(hw_sq_fresh, sizeof hw_sq_fresh);
+    if (st_loading()) {
+        const uint64_t on = here - was;              /* its clock to this one's */
+        t0 += on; vb_in_next = vi + on; vb_out_next = vo + on; rtc_next = rt + on; last_tick += on; port_vsyncs = (unsigned long)vs;
+        for (int i = 0; i < 3; i++) tmu[i].base_t += on;
+        for (int i = 0; i < n; i++) due[i].at += on;
+        ndue = n; ist_nrm = nrm; ist_ext = ext; ist_err = err;
+    }
+    tick_busy = busy;
 }
 #endif

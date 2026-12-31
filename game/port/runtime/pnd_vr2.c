@@ -59,6 +59,9 @@
    test of that end. A core that is not there at the start, or does not take the session's first word (a load that
    did not come up): status 7 and a line for the player, from the device layer's dev_open (runtime 0.1.6). PND_STATS=N: every N frames the core's side (pnd_vr2_stats). */
 #define _GNU_SOURCE
+#if (defined(PORT_DCVO) || defined(PORT_VOARC)) && !defined(PORT_STATES)
+#define PORT_STATES 1                            /* (as port.h: this file does not include it) */
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -381,6 +384,36 @@ int pnd_vr2_on(void)
 static int early = -1;
 static uint32_t started(void) { return open_k ? frames - 1 : frames; }
 static volatile int held;               /* the start animation draws (pnd_vr2_hold): no render end is raised */
+/* PND_VR2_OVERLAP=us (2026-12-29, another game; 0 off): a picture the core still draws so long after its STARTRENDER has its render's end raised then, so that one
+   a little too long for a V-blank does not cost a second one: the next is begun meanwhile and the core draws it after this. Never more than one ahead
+   (the frame before it is really done), and a write into texture memory waits for the real end first (pnd_vr2_settle, from pvr_vram_write) */
+#define PND_OVERLAP 0
+static int overlap = -1;
+static volatile uint32_t ahead;         /* the frame whose end is to be raised, or was, before the core's */
+static unsigned long n_ahead, n_settled;
+static double settle_us;
+static uint32_t ended(void)             /* the frames whose end the game may see */
+{
+    uint32_t f = dev_fence_read(dv), a = ahead;
+    return a && (int32_t)(a - f) > 0 ? a : f;
+}
+static void look_ahead(void)            /* the ticker thread's */
+{
+    uint32_t f = dev_fence_read(dv), k = f + 1;
+    static uint32_t f_was;
+    if (f != f_was) { extern void pnd_ev(int what, int arg); f_was = f; pnd_ev(29, (int)((now_us() - fr_start[f & 7]) / 10)); }     /* PND_EVLOG: the core's real end, 10 us after its STARTRENDER */
+    if (overlap > 0 && f == raised && k == started() && ahead != k && fr_start[k & 7] > 0 && now_us() - fr_start[k & 7] > overlap)
+        ahead = k, n_ahead++;
+}
+void pnd_vr2_settle(void)
+{
+    if (on != 1 || held || overlap <= 0 || raised != ahead || (int32_t)(raised - dev_fence_read(dv)) <= 0)
+        return;
+    double t = now_us();
+    while ((int32_t)(raised - dev_fence_read(dv)) > 0 && now_us() - t < 3e6)
+        usleep(50);
+    n_settled++, settle_us += now_us() - t;
+}
 
 /* the statistics overlay's (pnd_hud.c): the key events in the core's input ring since *pos, read with that position of
    its own (the game's reader gets them too); their number, 0 without the core */
@@ -388,6 +421,17 @@ int pnd_vr2_keys(uint32_t *pos, uint32_t *keys, int max)
 {
     return on == 1 && dv ? dev_input_keys(dv, pos, keys, max) : 0;
 }
+
+/* the aiming layer's (aim.c): all input events; the OSD's option word */
+int dev_input_events(pnd_dev *d, uint32_t *pos, uint32_t (*ev)[2], int max);
+int pnd_vr2_events(uint32_t *pos, uint32_t (*ev)[2], int max) { return on == 1 && dv ? dev_input_events(dv, pos, ev, max) : 0; }
+uint64_t pnd_vr2_osd(int pulsed)
+{
+    if (on != 1 || !dv) return 0;
+    volatile uint32_t *c = (volatile uint32_t *)dev_ptr(dv, PND_CTRL) + (pulsed ? 0x2018 : 0x2010) / 4;
+    return c[0] | (uint64_t)c[1] << 32;
+}
+uint32_t pnd_vr2_option(void) { return on == 1 && dv ? ((volatile uint32_t *)dev_ptr(dv, PND_CTRL))[0x2010 / 4] : 0; }
 
 static double core_us_last = -1;        /* the core's time for the last frame it finished, us */
 /* the statistics overlay's (pnd_hud.c): the core's time for the last frame it finished, ms; < 0 none */
@@ -400,6 +444,8 @@ void pnd_vr2_tick(void)
 {
     if (early < 0)
         early = getenv("PND_VR2_EARLY") != 0;
+    if (overlap < 0)
+        overlap = getenv("PND_VR2_OVERLAP") ? atoi(getenv("PND_VR2_OVERLAP")) : PND_OVERLAP;
     if (on != 1 || held)
         return;
     while (__atomic_load_n(&skip_raise, __ATOMIC_SEQ_CST)) {    /* frames not sent (PND_VR2_SKIP): their end at once */
@@ -411,7 +457,7 @@ void pnd_vr2_tick(void)
     }
     if (raised == frames)
         return;
-    uint32_t f = early ? started() : dev_fence_read(dv);
+    uint32_t f = early ? started() : ended();
     while ((int32_t)(f - raised) > 0 && raised != frames) {
         raised++;
         last_done = now_us();
@@ -425,6 +471,7 @@ void pnd_vr2_tick(void)
                 n_gpu_over++;
         }
         { extern void pnd_ev(int what, int arg); pnd_ev(15, 0); }
+        { extern void pnd_ev(int what, int arg); uint32_t dn, cy; dev_status(dv, &dn, &cy); pnd_ev(23, (int)(cy >> 7 < 65535 ? cy >> 7 : 65535)); { extern void von_mips_core(uint32_t us) __attribute__((weak)); if (von_mips_core) von_mips_core((uint32_t)(cy * 3ull / 400)); } }     /* the core's own clocks for it, in 128s (pace.py) */
         hw_raise(2);                    /* TSP, ISP, video: the render's end */
         hw_raise(1);
         hw_raise(0);
@@ -440,7 +487,9 @@ int pnd_vr2_busy(void)
 /* hw.c's ticker thread: whether a frame has finished whose render end is not raised yet (it then signals the tick) */
 int pnd_vr2_due(void)
 {
-    return on == 1 && !held && (skip_raise || (raised != frames && (early == 1 ? started() : dev_fence_read(dv)) != raised));
+    if (on == 1 && !held && early != 1)
+        look_ahead();
+    return on == 1 && !held && (skip_raise || (raised != frames && (early == 1 ? started() : ended()) != raised));
 }
 /* Pinedra (local, 2026-12-12): a frame started on the core (STARTRENDER) whose render end is not raised yet: the ticker
    polls for it meanwhile. Not the frame the game is still filling (open_k: counted in frames from its first bytes) */
@@ -553,6 +602,13 @@ static void close_frame(int to_texture);
 /* a TA buffer of pvr.c's taken for a new frame's lists */
 void pnd_models_wait(void);
 int von_put(const void *data, uint32_t bytes);      /* von_worker.c: through the second core's queue */
+/* (2026-12-30, another game) Kamui gives a picture up when the one before it takes the core too long: its lists are begun anew and an empty picture is started, which
+   flashed up as black: "flickers". Such a one (EMPTY bytes or less after a list thrown away) is drawn beside the screen, as the thrown one; the last good picture stays. n_hidden: how
+   many. And the framebuffers go round by the pictures shown, not by all: with two not shown the next would be drawn over the one on the screen */
+#define EMPTY_TA 4096u
+static int thrown;
+static unsigned long n_hidden;
+static uint32_t fb_turn;
 void pnd_vr2_list_init(int slot)
 {
     pnd_models_wait();
@@ -565,7 +621,7 @@ void pnd_vr2_list_init(int slot)
             osd_follow();                   /* the OSD's Video page, twice a second */
     }
     if (stream && open_k)
-        close_frame(1);                     /* a list init with no STARTRENDER since: that frame drawn, not shown */
+        close_frame(1), thrown = 1;         /* a list init with no STARTRENDER since: that frame drawn, not shown */
     ta_slot = slot % V_TA_N;
     ta_off[ta_slot] = 0;
     if (skip_mode < 0)
@@ -599,7 +655,7 @@ void pnd_vr2_list_init(int slot)
         dev_write(dv, blk, (const void *)(uintptr_t)PVR, 0x2000);
         uint32_t d[16] = { V_TA + (uint32_t)ta_slot * V_TA_SIZE, 0, blk, V_VRAM, blk + 0x2040, blk + 0x4000 };
         open_field = 0, open_turns = 0;
-        open_fb = pnd_fb(k % 3), open_fb_h = 480, open_stride = 640 * 4;
+        open_fb = pnd_fb(fb_turn % 3), open_fb_h = 480, open_stride = 640 * 4;
         if (field_on()) {
             int m = show_now();
             uint64_t w = scan_word();
@@ -620,7 +676,7 @@ void pnd_vr2_list_init(int slot)
                    lines stays interlaced, and a field on the other field's lines is still this picture */
                 uint32_t p = m == SHOW_FIELD && ((w >> 16) & 1) ? (uint32_t)((w >> 17) & 1) : 0;
                 open_field = 1 | p << 1;
-                open_fb = (pnd_fb(k % 3) + p * 4096u) | 1u | 2u;
+                open_fb = (pnd_fb(fb_turn % 3) + p * 4096u) | 1u | 2u;
                 open_fb_h = 240, open_stride = 8192;
             }
             open_turns = m == SHOW_WEAVE || m == SHOW_BOB;
@@ -759,6 +815,14 @@ uint8_t *pnd_vr2_ta_reserve(uint32_t bytes, int *dropped, uint32_t *at)
     return place;
 }
 
+/* the bytes in the picture that is open, all sent ones in it (pvr.c) */
+uint32_t pnd_vr2_begun(void)
+{
+    if (on != 1 || !open_k || skipping) return 0;
+    pnd_models_wait();
+    return ta_off[open_slot];
+}
+
 /* the calling CPU's write-combining buffers drained (the worker's, before a place it filled counts as filled) */
 void pnd_vr2_wc_drain(void)
 {
@@ -840,9 +904,11 @@ static void close_frame(int to_texture)
     };
     dev_submit(dv, ring, sizeof ring / 4);
     fr_slot[k & 7] = (uint32_t)open_slot, fr_len[k & 7] = ta_off[open_slot];
+    { extern void pnd_ev(int what, int arg); pnd_ev(to_texture ? 32 : 31, (int)(ta_off[open_slot] / 32)); }     /* PND_EVLOG: the picture's size, in 32 bytes (32: not shown) */
     fr_field[k & 7] = open_field;
     fr_fb[k & 7] = to_texture ? PND_FB3 : open_fb, fr_h[k & 7] = open_fb_h, fr_stride[k & 7] = to_texture ? 640 * 4 : open_stride;
     fr_turns[k & 7] = open_turns;
+    if (!to_texture) fb_turn++;
     open_k = 0;
 }
 
@@ -876,7 +942,10 @@ int pnd_vr2_render(int slot, int to_texture)
                 fprintf(stderr, "pnd_vr2: STARTRENDER of TA buffer %d, the open frame's is %d\n", slot, open_slot);
         }
         uint32_t k = open_k;
-        close_frame(to_texture);
+        const int empty = thrown && !to_texture && ta_off[open_slot] <= EMPTY_TA;
+        if (empty && n_hidden++ < 5) fprintf(stderr, "pnd_vr2: frame %u: %u bytes after a list thrown away: not shown\n", k, ta_off[open_slot]);
+        thrown = 0;
+        close_frame(to_texture || empty);
         if (to_texture)
             rtt_skipped++;
         shot(k);
@@ -1017,6 +1086,8 @@ void pnd_vr2_stats(unsigned long n)
             frames, dev_fence_read(dv), (ta_bytes - ta0) / 1024.0 / n, (busy_us - busy0) / 1000 / n,
             (dev_wait_us - wait0) / 1000 / n, cycles / mhz / 1000.0, cycles, mhz, rtt_skipped - rtt0, n_skipped - skip0,
             ta_dropped ? " (TA bytes dropped: a buffer too small)" : "");
+    if (overlap > 0)
+        fprintf(stderr, "pnd_vr2: overlap: %lu pictures' ends raised after %d us, before the core's; %lu writes into texture memory waited for it, %.2f ms in all\n", n_ahead, overlap, n_settled, settle_us / 1000);
     if (field_mode > 0)
         fprintf(stderr, "pnd_vr2: fields: %lu of the even lines, %lu of the odd lines; whole frames %lu; the screen's fields: "
                 "%lu a new frame on its own lines, %lu a new frame on the other field's, %lu a frame staying, %lu whole frames, "
@@ -1033,3 +1104,10 @@ void pnd_vr2_stats(unsigned long n)
     { extern void pnd_lost_stats(void); pnd_lost_stats(); }
     ta0 = ta_bytes, busy0 = busy_us, wait0 = dev_wait_us, rtt0 = rtt_skipped, skip0 = n_skipped;
 }
+#ifdef PORT_STATES                               /* save states (state.c) */
+int pnd_vr2_state_quiet(void)                    /* all the pictures sent are drawn and their ends raised, the one begun is empty */
+{
+    if (!ready || on != 1) return 1;
+    return (!open_k || !ta_off[open_slot]) && raised == started() && (int32_t)(dev_fence_read(dv) - started()) >= 0;
+}
+#endif

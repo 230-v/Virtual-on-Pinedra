@@ -5,7 +5,7 @@ set -e
 N=; [ "$1" != --no-programs ] || { N=1; shift; }
 cd "$(dirname "$0")/../.."; O=$(realpath "$1"); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 V=$T/games/virtualon; mkdir -p $T/Scripts $V/dc/disc
-cp game/mister/run.sh game/mister/Virtual-On.mgl game/mister/make_data.py $V/; cp game/mister/PLAY.md $V/README.md
+cp game/mister/run.sh game/mister/Virtual-On.mgl game/mister/make_data.py game/mister/osd.txt game/mister/osd_put.py $V/; cp game/mister/PLAY.md $V/README.md
 A=game/build/native/von.mister; D=dcvo/build/native/dcvo.mister; [ "$N" ] || [ -f $A ] || [ -f $D ] || { echo "nothing is built yet: make.sh first"; exit 1; }
 [ "$N" ] || [ ! -f $A ] || { cp $A $V/; cp game/mister/virtual-on.sh $T/Scripts/; }
 [ "$N" ] || [ ! -f $D ] || { cp $D $V/dc/von.mister; cp game/mister/virtual-on-dreamcast.sh $T/Scripts/; }

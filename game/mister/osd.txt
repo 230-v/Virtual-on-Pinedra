@@ -1,0 +1,23 @@
+# Virtual-On: its lines in MiSTer's OSD (pinedra_osd.py). New lines at a page's end, best at the file's end, so that saved choices keep their meaning
+pause      = Pause: Off, On
+reset      = Reset
+[Savestates]
+-
+stateto    = Savestates to SDCard: On, Off
+slot       = Savestate Slot: 1, 2, 3, 4
+savestate  = Save state (Alt-F1)
+loadstate  = Restore state (F1)
+[Cheats]
+-
+invincible = Invincible (P1): Off, On
+onehit     = One Hit Kills (P1): Off, On
+invincible2 = Invincible (P2): Off, On
+onehit2    = One Hit Kills (P2): Off, On
+idle       = Enemy Idle: Off, On
+notime     = Infinite Time: Off, On
+[Debug]
+-
+fps        = FPS Counter: Off, On
+[System]
+-
+region     = Region: Japan, USA, Export

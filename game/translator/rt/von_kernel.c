@@ -826,6 +826,16 @@ int von_k_025cf0(void)
     return 1;
 }
 
+/* 0C032B88: the board's country, asked from the BIOS (0 Japan, 1 USA, 2 export, 3 Korea, 4 Australia); the game asks it once, for its warning (Japan only). OSD "region", for tests VO_REGION=0..4 */
+extern int aim_osd(const char *name) __attribute__((weak));
+int von_k_032b88(void)
+{
+    static int said; const char *const e = getenv("VO_REGION"); const int want = e ? atoi(e) : aim_osd ? aim_osd("region") : -1;
+    if (!said) said = 1, fprintf(stderr, "region: %d chosen\n", want);
+    if (want < 0) return 0;
+    sh4c.r[0] = (u32)want; sh4c.pc = sh4c.pr; return 1;
+}
+
 /* ---- zlib 1.1.3, which unpacks what the game loads ------------------------------------------------------------------- */
 static void unread(const unsigned char *p, const unsigned char *q, const unsigned char *q0, u32 n, u32 b, u32 k, u32 st, u32 z)
 {

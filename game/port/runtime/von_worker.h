@@ -3,7 +3,7 @@
 #define VON_WORKER_H
 #include <stdint.h>
 #define WORKER_PRIORITY 2                        /* the sound the same, or 3 when it runs dry (platform.c), the game 4 (run.sh) */
-#define VON_JOB_MAX 320u
+#define VON_JOB_MAX 384u
 extern int von_check, von_muted;
 extern volatile int von_idle;
 int von_worker_on(void);

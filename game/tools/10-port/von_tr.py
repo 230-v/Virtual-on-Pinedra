@@ -16,16 +16,18 @@ W = J.get('dir', W)
 B = ['1978B0', '11DD70', '0A0344', '0B3ECC', '2037EC']
 IM = [('', W + 'tr/res.bin', '0C020000', 'res', 0, 12)] + [('b' + b, W + 'blocks/%s.bin' % b, '0C220000', b, 20 * (i + 1), 16 if b != '0A0344' else 4) for i, b in enumerate(B)]
 if J: IM = [(t, W + i, a, n, f, u) for t, i, a, n, f, u in J['images']]
+SUB = [x[0] for x in (J or {}).get('sub', [])]      # blocks that lie beside another one (another game's bosses, von_blocks.c GAME_SUB_AT)
+if SUB: IM += [(t, W + i, a, n, f, u) for t, i, a, n, f, u in J['sub']]
 ps = []
 for tag, image, base, name, first, units in IM:
     e = W + 'tr/%s.ent' % name
     ps.append(subprocess.Popen([sys.executable, '-B', 'translator/tools/sh4tr.py', image, base, W + 'tr/%s.txt' % name, out, '--units', str(units),
         '--shdis', 'tools/sim', '--first', str(first)] + (['--tag', tag] if tag else ['--keep'] + (['--locals', J['locals']] if J.get('locals') else [] if J else ['--locals', os.environ.get('VON_LOCALS', '0C023800-0C026000')])) + (['--entries', e] if os.path.exists(e) else [])))
 if any([p.wait() for p in ps]): sys.exit('von_tr: failed')
-t = [i[0] for i in IM if i[0]]
+t = [i[0] for i in IM if i[0] and i[0] not in SUB]
 nm = {i[0]: i[3] for i in IM}
 with open(out + '/sh4_tr_gen.h', 'a') as f:
-    for x in t: f.write('#include "sh4_tr_gen_%s.h"\n' % x)
+    for x in t + SUB: f.write('#include "sh4_tr_gen_%s.h"\n' % x)
 with open(out + '/sh4_tr_blocks.h', 'w') as f:
     for x in t:
         f.write('extern const uint16_t sh4_tr_map_%s[];\nextern const sh4_tr_fn sh4_tr_fns_%s[];\nint sh4_tr_verify_%s(void);\n' % (x, x, x))
@@ -33,6 +35,11 @@ with open(out + '/sh4_tr_blocks.h', 'w') as f:
     f.write('static const struct { const char *name; const uint16_t *map; const sh4_tr_fn *fns; uint32_t n; int (*verify)(void); } sh4_tr_blocks[] = {\n')
     for x in t: f.write('    {"%s", sh4_tr_map_%s, sh4_tr_fns_%s, SH4_TR_N_%s, sh4_tr_verify_%s},\n' % (nm[x], x, x, x, x))
     f.write('};\n')
+    if SUB:
+        for x in SUB: f.write('extern const uint16_t sh4_tr_map_%s[];\nextern const sh4_tr_fn sh4_tr_fns_%s[];\nint sh4_tr_verify_%s(void);\n' % (x, x, x))
+        f.write('#define SH4_TR_SUBS %d\nstatic const struct { const char *name; const uint16_t *map; const sh4_tr_fn *fns; uint32_t lo, n, count; int (*verify)(void); } sh4_tr_subs[] = {\n' % len(SUB))
+        for x in SUB: f.write('    {"%s", sh4_tr_map_%s, sh4_tr_fns_%s, SH4_TR_LO_%s, SH4_TR_N_%s, SH4_TR_COUNT_%s + 1, sh4_tr_verify_%s},\n' % ((x,) * 7))
+        f.write('};\n')
 # Virtual-On (2026-12-27): the core's text for the translated code made cheaper on the ARM, with the same results
 p = out + '/sh4_core.h'; s = open(p).read()
 def r1(a, b, n=1):
@@ -114,7 +121,7 @@ open(p, 'w').write(s)
 # the loader's two addresses go through sh4_go() (von_blocks.c)
 p = out + '/sh4.c'; s = open(p).read(); a = '    if (getenv("SH4_TRACE")) memset(sh4_tr_hc, 1, sizeof sh4_tr_hc);\n'
 assert s.count(a) == 1
-if t: s = s.replace(a, a + '    sh4_tr_hc[(GAME_BLOCK_LOADER - SH4_TR_LO) >> 1] = sh4_tr_hc[(GAME_BLOCK_LOADED - SH4_TR_LO) >> 1] = 1;\n')
+if t: s = s.replace(a, a + '    { static const u32 at_[2] = { GAME_BLOCK_LOADER, GAME_BLOCK_LOADED }; for (int i_ = 0; i_ < 2; i_++) if ((at_[i_] - SH4_TR_LO) >> 1 < SH4_TR_N) sh4_tr_hc[(at_[i_] - SH4_TR_LO) >> 1] = 1; }     /* (one in the slot itself comes to sh4_go() while no block is known) */\n')
 s += '''
 u32 sh4_rd_any(u32 a, int sz)
 {
@@ -135,7 +142,7 @@ def r(a, b):
     s = s.replace(a, b)
 r('static struct { u32 pc; unsigned n; } *miss;', 'static struct { u32 pc; unsigned n; int ov; } *miss;')
 r('if (miss[h].pc == pc || !miss[h].pc) { miss[h].pc = pc; miss[h].n++; return; }',
-  'if ((miss[h].pc == pc && miss[h].ov == (pc >= SH4_OV_LO ? sh4_ov_id : 0)) || !miss[h].pc) { miss[h].pc = pc; miss[h].ov = pc >= SH4_OV_LO ? sh4_ov_id : 0; miss[h].n++; return; }')
+  'if ((miss[h].pc == pc && miss[h].ov == (pc >= SH4_OV_LO ? sh4_ov_at(pc) : 0)) || !miss[h].pc) { miss[h].pc = pc; miss[h].ov = pc >= SH4_OV_LO ? sh4_ov_at(pc) : 0; miss[h].n++; return; }')
 r('fprintf(f, "%08x %u\\n", miss[h].pc, miss[h].n);', 'fprintf(f, "%08x %u %s\\n", miss[h].pc, miss[h].n, sh4_ov_name(miss[h].ov));')
 r('    if (sh4_tr_on && !sh4_tr_verify()) {', '''#ifdef SH4_TR_CHECK
     sh4_tr_check_on = getenv("SH4_TR_CHECK") != 0;
@@ -152,9 +159,10 @@ r('    if (!miss || !(f = fopen(getenv("SH4_TR_MISSES"), "w"))) return;', '''#if
 open(p, 'w').write(s)
 shutil.copy('translator/rt/sh4_mem.c', out)
 # the 3D routines' loops written by hand (von_kernel.c): asked at the translated function's entry
-if not J or J.get('hand'): shutil.copy('translator/rt/von_kernel.c', out)
+if not J or J.get('hand'):
+    for k_ in (J or {}).get('kernel', 'von_kernel.c').split(): shutil.copy('translator/rt/' + k_, out)       # ("kernel": another program's own, day_kernel.c)
 import glob
-HAND = J.get('hand', {}) if J else {'0c' + a: a for a in ('024780', '024880', '024950', '025360', '025cf0', '023966', '0245c2', '0246c0', '039b30', '0360d0')}
+HAND = J.get('hand', {}) if J else {'0c' + a: a for a in ('024780', '024880', '024950', '025360', '025cf0', '023966', '0245c2', '0246c0', '039b30', '0360d0', '032b88')}
 for at, a in HAND.items():
     k = '    TR_ENTRY_CHECK(0x%su);\n' % at; hit = [f for f in glob.glob(out + '/tr_*.c') if k in open(f).read()]
     assert len(hit) == 1, (a, hit)

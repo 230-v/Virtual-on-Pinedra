@@ -10,16 +10,37 @@
 #include <time.h>
 #include "port.h"
 #define REG(a) (*(volatile uint32_t *)(uintptr_t)(a))
+extern unsigned long port_frames;
 #define F_PAD 0x01000000u
 #define F_CARD 0x02000000u
 #define F_LCD 0x04000000u
 #define F_CLOCK 0x08000000u
+#define F_GUN 0x80000000u
+/* a light gun in a port (2026-12-29; what it answers: Flycast's maple_lightgun): a controller with the trigger as A, and when the list has the gun's own
+   frame (pattern 2) the place the beam was seen at, latched in SPG_TRIGGER_POS. At: pixels of the game's 640 x 480; not there: off the picture.
+   The same place twice running is "off the picture" to the games, so it moves by one from time to time.
+   DC_GUN=1 or 3 (both players): guns, held at DC_GUN_AT=X,Y (off: -1,-1), for tests */
+static struct { int there, on, x, y; } gun[2];
+void dc_gun(int port, int there, int on, int x, int y) { gun[port].there = there, gun[port].on = on, gun[port].x = x, gun[port].y = y; }
+static void gun_look(int port)
+{
+    { extern void aim_used(int) __attribute__((weak)); if (aim_used) aim_used(port); }
+    static unsigned flip;
+    const uint32_t lines = REG(0xA05F80CCu) >> 16 & 0x3FF, half = REG(0xA05F80D0u) >> 4 & 1;
+    uint32_t v = 0x3FFu << 16 | 0x3FFu;
+    if (gun[port].on && gun[port].x >= 0 && gun[port].x < 640 && gun[port].y >= 0 && gun[port].y < 480) {
+        v = ((((uint32_t)gun[port].y >> half) + lines) ^ (flip >> 1 & 1)) << 16 | (((uint32_t)gun[port].x + 286) ^ (flip & 1));
+        flip++;
+    } else if (getenv("AIM_LOG")) fprintf(stderr, "shot: %lu: player %d off the picture\n", port_frames, port + 1);
+    REG(0xA05F80C4u) = v;
+}
 void hw_raise_later(int bit, unsigned us);
-extern unsigned long port_frames;
 static uint8_t card[0x20000];
 static char card_path[1200];
 static long log_;
 static struct { uint32_t on; int x, y, l, r, there; } pad[2];
+static int fed, gone[2];                         /* the controllers have been read once; reads for which nothing is plugged in (another device after it) */
+void dc_change(int port) { gone[port] = 45; }
 
 static uint32_t keys2(void)
 {
@@ -86,8 +107,15 @@ void dc_pad(int port, int there, uint32_t on, int x, int y, int l, int r)
         extern int von_ai_dc(unsigned long frame, uint32_t *on, int *l, int *r), von_block_is_game(void);
         if (!port && von_block_is_game() && von_ai_dc(port_frames, &on, &l, &r)) x = y = 0;
     }
+    fed = 1; if (gone[port]) gone[port]--;
     __typeof__(pad[0]) p = { on, x, y, l > 255 ? 255 : l, r > 255 ? 255 : r, there };
     pad[port] = p;
+    { static int k = -1, x = 320, y = 240;       /* (tests) */
+      if (k < 0) { const char *e = getenv("DC_GUN"), *a = getenv("DC_GUN_AT"); k = e ? atoi(e) : 0; if (a && !strcmp(a, "walk")) x = -2; else if (a) sscanf(a, "%d,%d", &x, &y); }
+      int gx = x, gy = y;
+      if (x == -2) { static const short W[10][2] = { {320,240}, {2,2}, {637,2}, {2,477}, {637,477}, {160,120}, {480,360}, {56,48}, {584,432}, {-1,-1} }; const int i = (int)((port_frames + 50) / 100 % 10); gx = W[i][0], gy = W[i][1]; }
+      if (k >> port & 1) dc_gun(port, 1, gx >= 0, gx, gy), pad[port].there = 1;
+    }
 }
 
 static uint32_t swap32(uint32_t v) { return v >> 24 | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | v << 24; }
@@ -134,21 +162,26 @@ static int describe(uint32_t *o, uint32_t f, uint32_t a, uint32_t b, uint32_t c,
     w16(p + 108, idle), w16(p + 110, most);
     return 28;
 }
+/* (North America's: the US games refuse a gun of another region, "PERIPHERAL AT PORT A IS NOT SUPPORTED IN NORTH AMERICA") */
+static int describe_gun(uint32_t *o) { const int n = describe(o, F_GUN | F_PAD, 0, 0xFE000000u, 0, "Dreamcast Gun", 0x0069, 0x0120); ((uint8_t *)o)[16] = 1; return n; }
 /* a frame in: the answer's words in out, its header first */
 static int answer(int port, const uint32_t *in, uint32_t *out)
 {
     const unsigned cmd = in[0] & 0xFF, to = in[0] >> 8 & 0xFF, from = in[0] >> 16 & 0xFF, unit = to & 0x3F;
     int n = 0, say = 7;                          /* 7 done, 5 what it is, 8 data; 0xFE no such function, 0xFD no such command */
     uint32_t *o = out + 1;
+    if (!fed || gone[port]) { out[0] = 0xFFFFFFFFu; return 1; }      /* (asked before the first read the game took a gun for a pad, or not, by chance) */
     if (unit == 0x20 || unit == 0) {
         switch (cmd) {
-        case 1: case 2: n = describe(o, F_PAD, 0xFE060F00u, 0, 0, "Dreamcast Controller", 0x01AE, 0x01F4), say = cmd + 4; break;
+        case 1: case 2: n = gun[port].there ? describe_gun(o) :
+            describe(o, F_PAD, 0xFE060F00u, 0, 0, "Dreamcast Controller", 0x01AE, 0x01F4), say = cmd + 4; break;
         case 3: case 4: break;
         case 9: {
             uint8_t *p = (uint8_t *)(o + 1);
             uint32_t on = pad[port].on;
             if ((on & 0x30) == 0x30) on &= ~0x30u;
             if ((on & 0xC0) == 0xC0) on &= ~0xC0u;
+            if (gun[port].there) { o[0] = F_PAD, w16(p, (~on & 0xFFFF) | 0xFF01), p[2] = p[3] = 0, p[4] = p[5] = p[6] = p[7] = 0x80, n = 3, say = 8; break; }
             o[0] = F_PAD, w16(p, (~on & 0xFFFF) | 0xF901), p[2] = (uint8_t)pad[port].r, p[3] = (uint8_t)pad[port].l;
             p[4] = (uint8_t)(pad[port].x + 128), p[5] = (uint8_t)(pad[port].y + 128), p[6] = p[7] = 0x80, n = 3, say = 8;
             break;
@@ -211,7 +244,10 @@ static void run_list(void)
             if (log_ > 0 && port < 2 && n > 1) log_--, fprintf(stderr, "maple: %08X %08X %08X -> %08X %08X %08X\n", in[0], words > 1 ? in[1] : 0, words > 2 ? in[2] : 0, out[0], n > 1 ? out[1] : 0, n > 2 ? out[2] : 0);
             for (int i = 0; to && i < n; i++) to[i] = swap ? swap32(out[i]) : out[i];
             addr += (2 + words) * 4;
-        } else addr += 4;
+        } else {
+            if ((h >> 8 & 7) == 2 && port < 2 && gun[port].there) gun_look((int)port);
+            addr += 4;
+        }
         if (h >> 31) break;
     }
     hw_raise_later(12, 50);

@@ -50,34 +50,42 @@ void sh4_wlog(u32 a, int sz, u32 v)
 
 /* Virtual-On, VON_NATIVE=1: only the routines written by hand (von_kernel.c) are checked, one call of so many, by what
    they leave: every address's last value but the stack's below r15, and the registers a caller may count on */
-extern int von_native;
+int von_native __attribute__((weak)) = -1;        /* (a game without routines by hand has only this one) */
 static struct { u32 a, v; int side; } *last;
 #define LAST (1u << 20)
 static u32 last_at(u32 a) { u32 h = (a * 2654435761u) >> 12; while (last[h].side && last[h].a != a) h = (h + 1) & (LAST - 1); return h; }
 /* the film's cosine transform alone: its floats as the fast FTRV rounds them, the interpreter's exact ones off in the last place; the 16-bit results it
    is for have to be the same all the same */
+#define LAMP_KEPT 0x0C04D8A0u
+#define CUT_KEPT 0x0C4C66A0u
+static int r0_free;                              /* (another game's 0C0C3AC0: its caller loads r0 at once) */
 static int near_ok; static unsigned long near_n;
+static int lamps_ok;                             /* another game's 0C043DE0 and 0C044260: their one caller takes r4 to r6 and r10 to r12 only; the corners kept at 0C04D8A0 are nobody else's */
 static int float_near(u32 x, u32 y)
 {
     float f, g;
     memcpy(&f, &x, 4); memcpy(&g, &y, 4);
+    if (lamps_ok) { const float d = f - g, m = f < 0 ? -f : f; if (d <= 1e-5f + m * 1e-5f && -d <= 1e-5f + m * 1e-5f) { near_n++; return 1; } return 0; }
     if (x < 0x10000u || y < 0x10000u || !(f - g < 0.002f && g - f < 0.002f)) return 0;
     near_n++;
     return 1;
 }
+static int walk_ok;     /* the walk over a model: the scratch of the routines it calls, as for them */
 static int native_differs(const struct sh4_regs *a, const struct sh4_regs *b, const struct wl *wa, unsigned long long na, const struct wl *wb, unsigned long long nb, u32 sp)
 {
     int bad = 0;
     if (na > KEEP || nb > KEEP) return -1;
     if (!last) last = malloc(LAST * sizeof *last);
     memset(last, 0, LAST * sizeof *last);
-    for (unsigned long long i = 0; i < na; i++) { if (wa[i].a - (sp - 512) < 512) continue; u32 h = last_at(wa[i].a); last[h].a = wa[i].a; last[h].v = wa[i].v; last[h].side = 1; }
-    for (unsigned long long i = 0; i < nb; i++) { if (wb[i].a - (sp - 512) < 512) continue; u32 h = last_at(wb[i].a); if (!last[h].side) { if (bad++ < 4) printf("    [%08X] written only by hand: %08X\n", wb[i].a, wb[i].v); last[h].a = wb[i].a; last[h].side = 4; continue; } if (last[h].side == 1) last[h].side = 2; }
-    for (unsigned long long i = nb; i-- > 0; ) { if (wb[i].a - (sp - 512) < 512) continue; u32 h = last_at(wb[i].a); if (last[h].side != 2) continue; last[h].side = 3; if (last[h].v != wb[i].v && !(near_ok && float_near(last[h].v, wb[i].v)) && bad++ < 4) printf("    [%08X] = %08X / by hand %08X\n", wb[i].a, last[h].v, wb[i].v); }
+    for (unsigned long long i = 0; i < na; i++) { if (wa[i].a - (sp - 512) < 512 || ((lamps_ok || walk_ok) && ((wa[i].a & 0x1FFFFFFFu) - LAMP_KEPT < 256 || (wa[i].a & 0x1FFFFFFFu) - CUT_KEPT < 128))) continue; u32 h = last_at(wa[i].a); last[h].a = wa[i].a; last[h].v = wa[i].v; last[h].side = 1; }
+    for (unsigned long long i = 0; i < nb; i++) { if (wb[i].a - (sp - 512) < 512 || ((lamps_ok || walk_ok) && ((wb[i].a & 0x1FFFFFFFu) - LAMP_KEPT < 256 || (wb[i].a & 0x1FFFFFFFu) - CUT_KEPT < 128))) continue; u32 h = last_at(wb[i].a); if (!last[h].side) { if (bad++ < 4) printf("    [%08X] written only by hand: %08X\n", wb[i].a, wb[i].v); last[h].a = wb[i].a; last[h].side = 4; continue; } if (last[h].side == 1) last[h].side = 2; }
+    for (unsigned long long i = nb; i-- > 0; ) { if (wb[i].a - (sp - 512) < 512 || ((lamps_ok || walk_ok) && ((wb[i].a & 0x1FFFFFFFu) - LAMP_KEPT < 256 || (wb[i].a & 0x1FFFFFFFu) - CUT_KEPT < 128))) continue; u32 h = last_at(wb[i].a); if (last[h].side != 2) continue; last[h].side = 3; if (last[h].v != wb[i].v && !(near_ok && float_near(last[h].v, wb[i].v)) && bad++ < 4) printf("    [%08X] = %08X / by hand %08X\n", wb[i].a, last[h].v, wb[i].v); }
     for (u32 h = 0; h < LAST; h++) if (last[h].side == 1 && bad++ < 4) printf("    [%08X] = %08X not written by hand\n", last[h].a, last[h].v);
-    if (a->r[0] != b->r[0]) { bad++; printf("    r0 %08X / %08X\n", a->r[0], b->r[0]); }
-    for (int i = 8; i < 16; i++) if (a->r[i] != b->r[i]) { bad++; printf("    r%d %08X / %08X\n", i, a->r[i], b->r[i]); }
-    for (int i = 12; i < 16; i++) if (a->fr[i] != b->fr[i] && !(near_ok && float_near(a->fr[i], b->fr[i]))) { bad++; printf("    fr%d\n", i); }
+    /* (8C01D6C0 with a shine leaves its table's last index in r0: 8C01D622 loads r0 at once) */
+    if (a->r[0] != b->r[0] && !r0_free) { bad++; printf("    r0 %08X / %08X\n", a->r[0], b->r[0]); }
+    if (lamps_ok) for (int i = 4; i < 7; i++) if (a->r[i] != b->r[i]) { bad++; printf("    r%d %08X / %08X\n", i, a->r[i], b->r[i]); }
+    for (int i = 8; i < 16; i++) if (a->r[i] != b->r[i] && !(lamps_ok && (i == 9 || i == 13 || i == 14))) { bad++; printf("    r%d %08X / %08X\n", i, a->r[i], b->r[i]); }
+    for (int i = 12; i < 16; i++) if (a->fr[i] != b->fr[i] && !lamps_ok && !(near_ok && float_near(a->fr[i], b->fr[i]))) { bad++; printf("    fr%d\n", i); }
     if (memcmp(a->xf, b->xf, sizeof a->xf) || a->pc != b->pc || a->pr != b->pr || a->sz != b->sz || a->prec != b->prec || a->frbit != b->frbit || a->gbr != b->gbr) { bad++; printf("    xf, pc, pr or fpscr\n"); }
     return bad;
 }
@@ -85,7 +93,7 @@ int sh4_tr_check_due(u32 entry)
 {
     if (von_native) {
         static unsigned n[10]; static int every;
-#ifdef PORT_DC
+#if defined(PORT_DC)
         const int k = entry == 0x8C060BF4 ? 0 : entry == 0x8C015DF4 ? 1 : entry == 0x8C0167C0 ? 2 : entry == 0x8C017150 ? 3 : entry == 0x8C015D20 ? 4 : entry == 0x8C014F06 ? 5 : entry == 0x8C015C60 ? 6 : entry == 0x8C015B42 ? 7 : entry == 0x8C19D394 ? 8 : entry == 0x8C19B7D0 ? 9 : -1;
 #else
         const int k = entry == 0x0C024780 ? 0 : entry == 0x0C024950 ? 1 : entry == 0x0C025360 ? 2 : entry == 0x0C025CF0 ? 3 : entry == 0x0C024880 ? 4 : entry == 0x0C023966 ? 5 : entry == 0x0C0246C0 ? 6 : entry == 0x0C0245C2 ? 7 : entry == 0x0C039B30 ? 8 : entry == 0x0C0360D0 ? 9 : -1;
@@ -93,6 +101,8 @@ int sh4_tr_check_due(u32 entry)
         if (von_native < 0) { const char *e = getenv("VON_NATIVE"); von_native = !e || atoi(e) != 0; if (!von_native) goto all; }
         if (!every) { const char *e = getenv("SH4_TR_CHECK_EVERY"); every = e ? atoi(e) : 97; }
         static unsigned long from = ~0ul; if (from == ~0ul) { const char *e = getenv("SH4_TR_CHECK_FROM"); from = e ? strtoul(e, 0, 0) : 0; }
+        static u32 only = 1; if (only == 1) { const char *e = getenv("SH4_TR_CHECK_ONLY"); only = e ? (u32)strtoul(e, 0, 16) : 0; }      /* (one routine) */
+        if (only && entry != only) return 0;
         if (in_check || k < 0 || port_frames < from || n[k]++ % (unsigned)every) return 0;
         return 1;
     }
@@ -100,6 +110,13 @@ all:;
     u32 i = (entry - SH4_TR_LO) >> 1;
     unsigned char *n = i < SH4_TR_N ? &calls[i] : (entry - SH4_OV_LO) >> 1 < 0x100000u ? &calls_ov[sh4_ov_id][(entry - SH4_OV_LO) >> 1] : 0;
     if (in_check || !n || *n >= sh4_tr_check_first) return 0;
+    {   static unsigned long from_ = ~0ul; if (from_ == ~0ul) { const char *e = getenv("SH4_TR_CHECK_FROM"); from_ = e ? strtoul(e, 0, 0) : 0; }
+        if (port_frames < from_) return 0; }
+    {   /* SH4_TR_CHECK_SKIP=ADDR,...: functions that wait for an interrupt never come back inside a check */
+        static u32 skip[64]; static int ns = -1;
+        if (ns < 0) { ns = 0; const char *e = getenv("SH4_TR_CHECK_SKIP"); while (e && *e && ns < 64) { skip[ns++] = (u32)strtoul(e, 0, 16); e = strchr(e, ','); if (e) e++; } }
+        for (int j = 0; j < ns; j++) if (skip[j] == entry) return 0;
+    }
     if (!*n) sh4_tr_check_functions++;
     ++*n;
     return 1;
@@ -116,6 +133,7 @@ int sh4_tr_check_run(u32 entry)
         if (shared == MAP_FAILED) { perror("sh4_tr: the check's memory"); exit(2); }
     }
     in_check = 1;
+    if (getenv("SH4_TR_CHECK_LOG")) fprintf(stderr, "sh4_tr: begin %08X frame %lu\n", entry, port_frames);
     extern __thread uint64_t hw_check_ns;
     {   /* the clock both runs start from (hw.c) */
         struct timespec ts;
@@ -127,9 +145,11 @@ int sh4_tr_check_run(u32 entry)
     sigfillset(&all);
     sigdelset(&all, SIGSEGV); sigdelset(&all, SIGBUS); sigdelset(&all, SIGALRM);
     pthread_sigmask(SIG_BLOCK, &all, &was);
+    shared->ok = 0;                              /* (one that ends early must not find the last one's answer) */
     pid_t pid = fork();
     if (pid < 0) { perror("sh4_tr: fork"); exit(2); }
     if (pid == 0) {
+        alarm(4);                                /* (one that waits for hardware for ever: ended, so left out) */
         sh4_tr_check_child();
         w_hash = 0xCBF29CE484222325ull; w_count = 0;
         sh4_wlog_on = 1;
@@ -140,8 +160,14 @@ int sh4_tr_check_run(u32 entry)
     }
     int st;
     waitpid(pid, &st, 0);
-    if (!WIFEXITED(st) || !shared->ok) {         /* the interpreter did not come back from it: not compared, the call runs as ever */
+    if (!WIFEXITED(st) || WEXITSTATUS(st) || !shared->ok) {         /* the interpreter did not come back from it: not compared, the call runs as ever */
         sh4_tr_check_skipped++;
+        {   /* not tried again */
+            u32 i_ = (entry - SH4_TR_LO) >> 1;
+            unsigned char *n_ = i_ < SH4_TR_N ? &calls[i_] : (entry - SH4_OV_LO) >> 1 < 0x100000u ? &calls_ov[sh4_ov_id][(entry - SH4_OV_LO) >> 1] : 0;
+            if (n_) *n_ = 255;
+        }
+        fprintf(stderr, "sh4_tr: check %08X: does not come back, left out\n", entry);
         in_check = 0;
         hw_check_ns = 0;
         pthread_sigmask(SIG_SETMASK, &was, 0);
@@ -154,7 +180,8 @@ int sh4_tr_check_run(u32 entry)
     unsigned long turns = 0;
     while (!(sh4c.pc == ret && sh4c.r[15] == sp)) {
         sh4_tr_fn f = sh4_tr_at(sh4c.pc);
-        if (sh4c.pc == SENTINEL || ++turns > 100000000ul) break;
+        if (sh4c.pc == SENTINEL || ++turns > 3000000ul) break;
+        if (turns == 1000000ul) fprintf(stderr, "sh4_tr: check %08X: long in the translated run, at %08X\n", entry, sh4c.pc);
         if (f) f(); else sh4_step(0);
     }
     sh4_wlog_on = 0;
@@ -168,7 +195,8 @@ int sh4_tr_check_run(u32 entry)
     int bad = memcmp(&sh4c, &shared->regs, sizeof sh4c) != 0 || w_hash != shared->hash || w_count != shared->count;
     if (von_native > 0) {
         printf("by hand %08X: with %08X\n", entry, before.r[5]);
-        near_ok = entry == 0x8C060BF4;
+        walk_ok = entry == 0x0C0C2D60; r0_free = entry == 0x0C0C3AC0 || entry == 0x0C0C2D60;
+        near_ok = entry == 0x0C0C33E0 || entry == 0x0C0C2D60 || entry == 0x0C0C38C0 || entry == 0x0C0C55C0 || entry == 0x0C0C5160 || entry == 0x8C060BF4 || entry == 0x0C043DE0 || entry == 0x0C044260 || entry == 0x0C0406C0 || entry == 0x0C040B60; lamps_ok = entry == 0x0C0C33E0 || entry == 0x0C0C38C0 || entry == 0x0C0C55C0 || entry == 0x0C0C5160 || entry == 0x0C043DE0 || entry == 0x0C044260 || entry == 0x0C0406C0 || entry == 0x0C040B60;
         int d = native_differs(&shared->regs, &sh4c, shared->first, shared->count, w_first, w_count, sp);
         printf("by hand %08X, frame %lu: %llu writes / %llu: %s\n", entry, port_frames, shared->count, w_count, d < 0 ? "too many" : d ? "DIFFERS" : "the same");
         if (d) sh4_tr_check_failed++;

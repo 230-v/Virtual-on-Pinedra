@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include <pthread.h>
+#include <unistd.h>
 
 #include "port.h"
 
@@ -538,6 +539,7 @@ unsigned long aica_key_ons(void) { return key_ons; }
 uint32_t aica_arm_pc(void) { return arm.r[15]; }
 int aica_arm_running(void) { return arm.running; }
 
+static int16_t fetch_sample(struct channel *k);
 static void key_on(int c)
 {
     key_ons++;
@@ -556,6 +558,10 @@ static void key_on(int c)
     k->env = 1023;
     k->lp_hit = 0;
     k->playing = 1;
+    /* (2026-12-31) the first sample counts too: it was left out, and in the coded formats every later one hangs on it (Virtual-On's "game over" came out at the wrong scale, off centre). A loop
+       back to the very start begins as the voice does */
+    if (CREG(c, 2) == 0) k->loop_acc = 0, k->loop_step = 127;
+    k->sample = fetch_sample(k);
     static int dbg = -1;
     if (dbg < 0)
         dbg = getenv("PORT_DEBUG_KEYON") != 0;
@@ -563,6 +569,10 @@ static void key_on(int c)
     {
         fprintf(stderr, "keyon %d sa %06X fmt %d loop %d lsa %04X lea %04X env regs %04X %04X%s\n", c, k->sa, k->fmt, k->loop,
                 CREG(c, 2), CREG(c, 3), CREG(c, 4), CREG(c, 5), was_playing ? "" : " (was free)");
+        if (atoi(getenv("PORT_DEBUG_KEYON")) == 2 && k->fmt >= 2) {        /* 2: the coded voices as files too */
+            char name[64]; snprintf(name, sizeof name, "out/adpcm_%06X_%u.bin", k->sa, CREG(c, 3)); FILE *f = fopen(name, "wb");
+            if (f) fwrite(RAM + k->sa, 1, CREG(c, 3) / 2 + 1, f), fclose(f);
+        }
         if (was_playing)
             fprintf(stderr, "keyon %d TAKEN while it sounded: fmt %d env %.0f state %d\n", c, was_fmt, was_env, was_state);
     }
@@ -622,6 +632,18 @@ static float att_gain(float db)
 
 static const float pan_att_db[16] = {0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 96};
 
+/* (2026-12-29) between two samples the chip goes in a straight line, as Flycast has it; without it (until then, everywhere) a 22 kHz voice came as steps, each sample twice. The line
+   goes from the last sample to this one: all a sample late. PND_AICA_LINE=0: steps. Virtual-On, not listened to so yet: steps unless 1 */
+static int line_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("PND_AICA_LINE");
+        on = e && e[0] == '1';
+    }
+    return on;
+}
+static inline int32_t between(int32_t prev, int32_t now, uint32_t frac) { return prev + ((now - prev) * (int32_t)(frac >> 4) >> 12); }
 static void render_channel(int c, int32_t *l, int32_t *r)
 {
     struct channel *k = &ch[c];
@@ -682,7 +704,7 @@ static void render_channel(int c, int32_t *l, int32_t *r)
             gr = att_gain(db + (dipan & 16 ? side : 0));
             k->g_key = key, k->g_env = k->env, k->g_l = gl, k->g_r = gr;
         }
-        int32_t s = k->sample + (int32_t)(((int64_t)(k->prev - k->sample) * 0) >> 16);
+        int32_t s = line_on() && (step & 0xFFFF) ? between(k->prev, k->sample, k->frac) : k->sample;
         *l += (int32_t)(s * gl);
         *r += (int32_t)(s * gr);
     }
@@ -734,6 +756,48 @@ static void render_block(int c, int n, int32_t *out)
     float env = k->env;
     int state = k->env_state;
     uint32_t frac = k->frac;
+    const int line = line_on() && (step & 0xFFFF);
+    /* (2026-12-29) the envelope stands still for the whole block, as most do: one pair of gains, and the products again only for a new sample */
+    /* (2026-12-30) and one that fades so slowly that the block's change is below the gain table's step (1/32 dB, 1/3 of an envelope unit):
+       the block has its first sample's gains. another game has up to 50 voices at once, most of them in such a release.
+       PND_AICA_FADE=0: every sample its own */
+    static int fade_on = -1;
+    if (fade_on < 0) { const char *e = getenv("PND_AICA_FADE"); fade_on = !(e && e[0] == '0'); }
+    const float slope = (state == 3 ? e3 : state == 2 ? e2 : e1) * (float)n;
+    const int slow = fade_on && state && slope > 0 && slope < 0.33f && env + slope < (state == 1 ? dl : 1023.0f);
+    if (slow || (state == 2 && (e2 == 0 || env == 1023)) || (state == 1 && e1 == 0 && env < dl)) {
+        if (disdl && (k->g_key != key || k->g_env != env)) {
+            const float db = env * (96.0f / 1024.0f) + tl * 0.375f + (15 - disdl) * 3.0f, side = pan_att_db[dipan & 15];
+            k->g_l = att_gain(db + (dipan & 16 ? 0 : side));
+            k->g_r = att_gain(db + (dipan & 16 ? side : 0));
+            k->g_key = key, k->g_env = env;
+        }
+        const float gl = disdl ? k->g_l : 0, gr = disdl ? k->g_r : 0;
+        if (slow) env += slope;
+        int32_t s = k->sample, l = (int32_t)(s * gl), r = (int32_t)(s * gr);
+        for (int i = 0; i < n; i++, out += 2) {
+            if (line) { const int32_t v = between(k->prev, s, frac); out[0] += (int32_t)(v * gl), out[1] += (int32_t)(v * gr); }
+            else out[0] += l, out[1] += r;
+            frac += step;
+            if (frac < 65536) continue;
+            do {
+                frac -= 65536;
+                k->prev = (int16_t)s;
+                uint32_t cur = k->cur + 1;
+                if (cur >= lea) {
+                    k->lp_hit = 1;
+                    if (!k->loop) { k->cur = 0; k->playing = 0; goto done; }
+                    cur = lsa;
+                    if (k->fmt == 2) k->adpcm_acc = k->loop_acc, k->adpcm_step = k->loop_step;
+                }
+                k->cur = cur;
+                if (k->fmt == 2 && cur == lsa) k->loop_acc = k->adpcm_acc, k->loop_step = k->adpcm_step;
+                k->sample = (int16_t)(s = fetch_sample(k));
+            } while (frac >= 65536);
+            l = (int32_t)(s * gl), r = (int32_t)(s * gr);
+        }
+        goto done;
+    }
     for (int i = 0; i < n; i++, out += 2) {
         switch (state) {
         case 0: env -= ea; if (env <= 0) { env = 0; state = 1; } break;
@@ -749,8 +813,9 @@ static void render_block(int c, int n, int32_t *out)
                 k->g_r = att_gain(db + (dipan & 16 ? side : 0));
                 k->g_key = key, k->g_env = env;
             }
-            out[0] += (int32_t)(k->sample * k->g_l);
-            out[1] += (int32_t)(k->sample * k->g_r);
+            const int32_t v = line ? between(k->prev, k->sample, frac) : k->sample;
+            out[0] += (int32_t)(v * k->g_l);
+            out[1] += (int32_t)(v * k->g_r);
         }
         frac += step;
         while (frac >= 65536) {
@@ -781,6 +846,9 @@ static void block_compare(int c, int n, const int32_t *out)
     struct channel one = ch[c];
     ch[c] = was;
     render_block(c, n, b);
+    static int worst; static double sq, all;
+    for (int i = 0; i < 2 * n; i++) { const int d = abs(a[i] - b[i]); if (d > worst) worst = d; sq += (double)d * d; all += (double)(a[i] - out[i]) * (a[i] - out[i]); }
+    if ((runs & 0x3FFFF) == 0x3FFFF) fprintf(stderr, "aica check: largest difference of a voice's sample %d of 32768; difference/sound %.2e (power)\n", worst, all > 0 ? sq / all : 0);
     runs++;
     if ((memcmp(&one, &ch[c], sizeof one) || memcmp(a, b, 8 * (size_t)n)) && ++bad < 20) fprintf(stderr, "aica check: channel %d (format %d, state %d) differs\n", c, was.fmt, was.env_state);
     if ((runs & 0x3FFFF) == 0) fprintf(stderr, "aica check: %lu channel blocks compared, %lu differ\n", runs, bad);
@@ -948,7 +1016,7 @@ static inline uint32_t tr_shift(int type, uint32_t rm, uint32_t amount, int *car
 #define GONE(a, n) do { arm.r[15] = (a); left += (n); goto out; } while (0)
 /* the interpreter's instruction: out at it, not done */
 #define STEP(a, n) do { arm.r[15] = (a); left += (n) + 1; goto out; } while (0)
-#ifdef PORT_DC
+#if defined(PORT_DC)
 #include "aica_tr_dc.h"
 #else
 #include "aica_tr_von.h"
@@ -1183,7 +1251,8 @@ static pthread_mutex_t arm_mutex = PTHREAD_MUTEX_INITIALIZER;
 void pnd_sound_wait(void)
 {
     pthread_mutex_lock(&arm_mutex);
-    if (arm.running && !was_reset && !(reg16(0x2C00) & 1))
+    const int runs = arm.running && !was_reset && !(reg16(0x2C00) & 1);
+    if (runs)
         for (int i = 0; i < 256;) {
             int n = fast_on > 0 ? fast_loop(256 - i) : 0;
             if (n) {
@@ -1194,6 +1263,7 @@ void pnd_sound_wait(void)
             i++;
         }
     pthread_mutex_unlock(&arm_mutex);
+    if (!runs) usleep(100);                  /* not started yet: the sound thread does that at its next samples */
 }
 
 /* The ARM's reset line (the common register 0x2C00, bit 0) as it is written (hw.c: the write comes through the register
@@ -1223,6 +1293,9 @@ void aica_render_von(int32_t *out, int frames)
 {
     static int batch, over;
     static unsigned long seen;
+#ifdef PORT_STATES
+    { extern volatile int state_paused; if (state_paused) return; }     /* the OSD's Pause (state.c) */
+#endif
     if (!batch) {
         const char *e = getenv("PND_AICA_BATCH");
         batch = e ? atoi(e) : 16;
@@ -1349,3 +1422,13 @@ void aica_render(int32_t *out, int frames)
         out[f * 2 + 1] += r;
     }
 }
+#ifdef PORT_STATES                               /* save states (state.c) */
+void st_do(void *p, uint32_t n);
+int st_loading(void);
+void aica_state_lock(int on) { if (on) pthread_mutex_lock(&arm_mutex); else pthread_mutex_unlock(&arm_mutex); }
+void aica_state(void)
+{
+    st_do(&arm, sizeof arm); st_do(ch, sizeof ch); st_do(timer_div, sizeof timer_div); st_do(&was_reset, sizeof was_reset);
+    if (st_loading()) tr_verify();
+}
+#endif

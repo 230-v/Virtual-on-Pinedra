@@ -10,6 +10,10 @@
    chip's registers for the drive's two inputs (EFSDL, EFPAN of 0xA0702040 and 44).
    DC_DISC_LOG=1: every command. */
 #define _GNU_SOURCE
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <time.h>
 #include <fcntl.h>
 #include <glob.h>
 #include <stdio.h>
@@ -19,6 +23,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "port.h"
+#include "game.h"
 #include "sound.h"
 
 #define U32(a) (*(volatile uint32_t *)(uintptr_t)(a))
@@ -73,7 +78,7 @@ static void open_disc(void)
         t->at = mmap(0, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);       /* (shared: pnd_place() holds private mappings in memory, and this is 1.2 GB) */
         t->fd = fd;
         if (t->at != MAP_FAILED) close(fd);
-        else if (t->data) t->at = 0, posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);      /* (a track can be over 1 GB) */
+        else if (t->data) t->at = 0, posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);      /* (another game's one track is 1.2 GB) */
         else fail("cannot map", path);
     }
     fclose(f);
@@ -103,8 +108,33 @@ static const uint8_t *sector(uint32_t fad)
     return t->at + (size_t)k * t->size + in;
 }
 static uint32_t cur_fad = 45150;
+/* DC_DISC_LOG: how long the reads took, and how the game waited meanwhile: once a second */
+static void read_say(uint64_t us, uint32_t n)
+{
+    static uint64_t sum, bytes, from; static unsigned long count, v0, p0;
+    extern unsigned long port_vsyncs, port_frames; extern volatile int von_idle, pnd_lists_open;
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    const uint64_t now = (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000;
+    sum += us, bytes += n, count++;
+    if (now - from < 1000000) return;
+    fprintf(stderr, "reads: picture %lu: %lu reads, %llu KB, %llu ms; V-blanks %lu, pictures %lu, idle %d, lists open %d\n", port_frames, count, (unsigned long long)bytes >> 10, (unsigned long long)sum / 1000,
+        port_vsyncs - v0, port_frames - p0, von_idle, pnd_lists_open);
+    from = now, sum = bytes = 0, count = 0, v0 = port_vsyncs, p0 = port_frames;
+}
+static void read_bytes_(uint32_t fad, uint32_t off, uint32_t to, uint32_t n);
 static void read_bytes(uint32_t fad, uint32_t off, uint32_t to, uint32_t n)
 {
+    if (!log_) { read_bytes_(fad, off, to, n); return; }
+    struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
+    read_bytes_(fad, off, to, n);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    read_say((uint64_t)((b.tv_sec - a.tv_sec) * 1000000 + (b.tv_nsec - a.tv_nsec) / 1000), n);
+}
+static void read_bytes_(uint32_t fad, uint32_t off, uint32_t to, uint32_t n)
+{
+#ifdef GAME_SUB_AT
+    { extern void von_sub_gone(void) __attribute__((weak)); const uint32_t a = to & 0x1FFFFFFFu; if (von_sub_gone && a < GAME_SUB_END && a + n > GAME_SUB_AT) von_sub_gone(); }
+#endif
     while (n) {
         const uint8_t *s = sector(fad + off / 2048);
         const uint32_t o = off % 2048, k = 2048 - o < n ? 2048 - o : n;
@@ -149,6 +179,7 @@ static void cd_set(int s) { sound_lock(); if (!(s == CD_PAUSED && cd.state != CD
 /* ---- the drive's calls ---- */
 enum { IDLE, BUSY, COMPLETE, CONTINUE };
 static struct { int state, cmd; uint32_t id, next, p[4], res[4]; uint32_t fad, left, off, total; int ended; } gd = { .next = 1 };
+static uint32_t mode[4] = { 0, 8192, 1024, 2048 };       /* the sectors' format */
 static int drive = 1;                            /* 1 paused, 2 standby, 3 playing */
 static void put(uint32_t a, uint32_t v) { if (a) U32(PORT_CANON(a)) = v; }
 static uint32_t toc_word(int i, uint32_t fad) { return (uint32_t)(track[i].data ? 0x41 : 0x01) << 24 | fad; }
@@ -264,7 +295,6 @@ static int32_t drive_call(int32_t r4, int32_t r5, int32_t r6, int32_t r7)
     case 8: if ((uint32_t)r4 != gd.id || gd.state == IDLE) return -1; gd.left = 0, gd.state = COMPLETE; return 0;
     case 9: gd.state = IDLE, gd.left = 0; return 0;
     case 10: {                                   /* the sectors' format: asked or set */
-        static uint32_t mode[4] = { 0, 8192, 1024, 2048 };
         const uint32_t a = PORT_CANON((uint32_t)r4);
         for (int i = 1; i < 4; i++) if (U32(a) == 1) U32(a + 4 * i) = mode[i]; else mode[i] = U32(a + 4 * i);
         return 0;
@@ -273,6 +303,19 @@ static int32_t drive_call(int32_t r4, int32_t r5, int32_t r6, int32_t r7)
     }
 }
 
+#ifdef PORT_STATES                               /* save states (state.c): the drive; not the console's flash and not the memory card, which stay the player's as they are */
+void st_do(void *p, uint32_t n);
+int st_loading(void);
+void dc_disc_state(void)
+{
+    st_do(&cur_fad, 4); st_do(&drive, sizeof drive); st_do(&gd, sizeof gd); st_do(mode, sizeof mode);
+    sound_lock();
+    int s = cd.state, rep = cd.repeats, turns = cd.turns; uint32_t from = cd.start, to = cd.end; uint64_t pos = cd.pos;
+    sound_unlock();
+    st_do(&s, 4); st_do(&rep, 4); st_do(&turns, 4); st_do(&from, 4); st_do(&to, 4); st_do(&pos, 8);
+    if (st_loading() && s != CD_NONE) { cd_play(from, to, rep); sound_lock(); cd.turns = turns, cd.pos = pos, cd.state = s; sound_unlock(); }
+}
+#endif
 /* ---- the ROM's other calls ---- */
 #define FLASH 0x20000u
 static uint8_t flash[FLASH];

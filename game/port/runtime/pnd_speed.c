@@ -38,6 +38,16 @@
    then. PND_GAME_RT=PRIORITY: the game thread at that real-time priority (pnd_place for core 0), so that nothing else
    takes core 0 from it while it works; only with PND_WAIT_NAP, a real-time thread that never sleeps is throttled. */
 #define _GNU_SOURCE
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/mman.h>
@@ -189,6 +199,50 @@ static struct { unsigned long long a, b, c; unsigned long d; } slow_was;
 /* tests (2026-12-28): VON_READS=1: what every frame read, not the slow ones' only. VON_DUMP=N,M: the RAM whole at those frames'
    ends, von_ram_N.bin. VON_POKE=FROM:TO:ADDR:SIZE:VALUE,... (hexadecimal but the frames): written at the end of each frame
    from FROM to TO (tools/cover.sh: a stage of one's own choice) */
+#if defined(PORT_DCVO) || defined(PORT_VOARC)
+/* the OSD's page Cheats (osd.txt), all off to begin with: "invincible" player 1's armour kept full, "onehit" the opponent's at 1 while he stands. For tests VO_CHEATS=1, 2, 4 (idle), 8 (notime), 16 and 32 (player 2's invincible, onehit) or their sum,
+   VO_CHEATS_SAY=1. The machines' records: von_ai.c, von_ai_dc.c; two halfwords each at +70: the armour and the bar's */
+void vo_cheats(void)
+{
+    extern int aim_osd(const char *name) __attribute__((weak));
+    static int asked = -1, say; static unsigned long n;
+    if (asked < 0) { const char *e = getenv("VO_CHEATS"); asked = e ? atoi(e) : 0; say = getenv("VO_CHEATS_SAY") != 0; }
+#ifdef PORT_DCVO
+    extern int von_block_is_game(void); if (!von_block_is_game()) return;
+    uint16_t *me = (uint16_t *)(uintptr_t)PORT_CANON(0x8CCF6284u), *he = (uint16_t *)(uintptr_t)PORT_CANON(0x8CCF7400u);
+    uint16_t *armour = he - 0x38 + 0x1D8 / 2, *count = (uint16_t *)(uintptr_t)PORT_CANON(0x8CCF0284u);
+#else
+    uint16_t *me = (uint16_t *)(uintptr_t)PORT_CANON(0x0C1A6284u), *he = (uint16_t *)(uintptr_t)PORT_CANON(0x0C1A73F8u);
+    uint16_t *armour = he - 0x38 + 0x1D4 / 2, *count = (uint16_t *)(uintptr_t)PORT_CANON(0x0C1A0284u);
+#endif
+    if (say && n++ % 120 == 0) fprintf(stderr, "cheats: picture %lu armour %u %u against %u %u\n", port_frames, me[0], me[1], he[0], he[1]);
+    /* each player's own pair (2026-12-31: in Versus they helped player 1 alone): "invincible", "onehit" player 1's, "invincible2", "onehit2" player 2's */
+    static uint16_t full[2];                     /* (each machine has its own: 1000, 1250 ...; the most seen since the record was last empty, before a round) */
+    static const char *const never[2] = { "invincible", "invincible2" }, *const once[2] = { "onehit", "onehit2" };
+    uint16_t *const life[2] = { me, he }, *const plate[2] = { armour - (he - me), armour };
+    for (int p = 0; p < 2; p++) {
+        uint16_t *own = life[p], *foe = life[!p];
+        if (!own[0]) full[p] = 0; else if (own[0] > full[p] && own[0] <= 5000) full[p] = own[0];
+        const int safe = (asked & (p ? 16 : 1)) || (aim_osd && aim_osd(never[p]) > 0), foe_safe = (asked & (p ? 1 : 16)) || (aim_osd && aim_osd(never[!p]) > 0);
+        if (safe && own[0] && own[0] < full[p]) own[0] = own[1] = full[p];
+        if (((asked & (p ? 32 : 2)) || (aim_osd && aim_osd(once[p]) > 0)) && !foe_safe && foe[0] > 1 && foe[0] <= 5000) {      /* (against an invincible one it does nothing) */
+            foe[0] = foe[1] = 1;
+            for (int i = 0; i < 4; i++) plate[!p][i] = 0;    /* the V-Armour (four sides) turns weak shots away: with it a kill could take two hits */
+        }
+    }
+    /* "idle": the enemy does nothing (training). A record's second byte says who steers: 1 and 4 the computer, 8 nobody (the game's own: no buttons, no stick; arcade 0C2CA94E), else a player.
+       Only against a player, so not in the demonstration; switched off, the computer has its machine back */
+    static uint8_t was; uint8_t *mine = (uint8_t *)me - 0x50 + 1, *his = (uint8_t *)he - 0x50 + 1;
+    const int idle = (asked & 4) || (aim_osd && aim_osd("idle") > 0), player = *mine != 1 && *mine != 4 && *mine != 8;
+    if (say && n % 120 == 1) fprintf(stderr, "cheats: steered by %u against %u\n", *mine, *his);
+    if (idle && player && (*his == 1 || *his == 4)) was = *his, *his = 8;
+    else if (!idle && was) { if (*his == 8) *his = was; was = 0; }
+    /* "notime": the round's clock stands still. The game counts the round's pictures up and shows the time less that; held only in a fight and past its first two seconds, which go by the same count */
+    static uint16_t last;
+    if (((asked & 8) || (aim_osd && aim_osd("notime") > 0)) && player && me[0] && he[0] && last > 120 && *count > last && *count - last <= 4) *count = last;
+    last = *count;
+}
+#endif
 void von_test_hooks(void)                        /* (the Dreamcast version: at every render's start, pvr.c; its waits are not all seen here) */
 {
 #ifdef PORT_DC
@@ -219,7 +273,7 @@ void von_test_hooks(void)                        /* (the Dreamcast version: at e
 }
 static void slow_mark(uint64_t t)
 {
-#ifndef PORT_DC
+#if !defined(PORT_DC)
     von_test_hooks();
 #endif
     (void)t; slow_was.a = von_n_unpacked, slow_was.b = von_n_deciphered, slow_was.c = von_n_ffst, slow_was.d = von_n_blocks; n_reads = 0; }
@@ -271,11 +325,39 @@ static void work_icall(int callback)
    12 the flip wait's first callback (the work's end), 13 an event raised for later (its bit), 14 the V-blank raised,
    15 the render's end raised, 16 a wait for the worker (us), 17 the work's begin taken (us ago),
    18 and 19 a texture's copy begins (KB) and ends (its state) (von_mips.c), 20 and 21 the sound thread wakes and
-   sleeps (platform.c) */
+   sleeps (platform.c), 24 the game thread's own time (10 us), 25 and 26 a forced rest begins and ends,
+   27 and 28 how often that thread was stopped, by others and by itself */
 static struct ev { uint32_t frame, us; uint16_t what, arg; } *evs;
 static unsigned ev_n;
 static int ev_on = -1;
+volatile int pnd_ev_last;
 #define EV_MAX (1u << 21)
+/* PND_EVLOG=a pipe (mister.sh EV=1: its other end is on the PC): sent while the game runs, however long that is, out of a ring of 768 KB; the game never waits for it: what the pipe
+   is too slow for is left out and counted */
+#define EV_RING (1u << 16)
+static int ev_pipe, ev_stop; static unsigned ev_lost, ev_size = EV_MAX; static pthread_t ev_thread;
+static void *ev_send(void *arg)
+{
+    sigset_t all; sigfillset(&all); pthread_sigmask(SIG_BLOCK, &all, 0); (void)arg;
+    { struct sched_param q = { 0 }; cpu_set_t c; CPU_ZERO(&c); CPU_SET(0, &c); CPU_SET(1, &c); pthread_setschedparam(pthread_self(), SCHED_OTHER, &q); pthread_setaffinity_np(pthread_self(), sizeof c, &c); }
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
+    const int fd = open(getenv("PND_EVLOG"), O_WRONLY); unsigned at = 0;
+    for (int last = 0; fd >= 0 && !last;) {
+        usleep(100000); last = __atomic_load_n(&ev_stop, __ATOMIC_ACQUIRE);
+        const unsigned end = __atomic_load_n(&ev_n, __ATOMIC_ACQUIRE); unsigned to = last ? end : end > 256 ? end - 256 : 0;      /* (the newest may be half written) */
+        if ((int)(to - at) <= 0) continue;
+        if (end - at > EV_RING - 8192) { ev_lost += end - 8192 - at; at = end - 8192; }
+        while (at != to) {
+            unsigned i = at & (EV_RING - 1), k = to - at; if (k > EV_RING - i) k = EV_RING - i; if (k > 2048) k = 2048;
+            const char *b = (const char *)(evs + i); size_t left = k * sizeof *evs;
+            while (left) { const ssize_t w = write(fd, b, left); if (w <= 0) { if (w < 0 && errno == EINTR) continue; close(fd); return 0; } b += w, left -= (size_t)w; }
+            at += k;
+            if (!last && __atomic_load_n(&ev_n, __ATOMIC_ACQUIRE) - at > EV_RING - 8192) break;
+        }
+    }
+    if (fd >= 0) close(fd);
+    return 0;
+}
 void pnd_ev(int what, int arg)
 {
     if (what == 14)
@@ -285,28 +367,48 @@ void pnd_ev(int what, int arg)
             return;
         ev_on = getenv("PND_EVLOG") != 0;
         if (ev_on)
-            evs = malloc(EV_MAX * sizeof *evs);
+        {
+            struct stat st; ev_pipe = !stat(getenv("PND_EVLOG"), &st) && S_ISFIFO(st.st_mode);
+            if (ev_pipe) ev_size = EV_RING;
+            evs = malloc(ev_size * sizeof *evs);
+            if (evs && ev_pipe && pthread_create(&ev_thread, 0, ev_send, 0)) ev_pipe = 0, ev_size = EV_RING;
+        }
         if (!evs) {
             ev_on = 0;
             return;
         }
     }
+    if (what < 10 || what == 14) pnd_ev_last = what | (what == 5 ? 256 : what == 1 ? 0 : pnd_ev_last & 256);        /* where in the picture PND_PROF's sample falls */
     unsigned n = __atomic_fetch_add(&ev_n, 1, __ATOMIC_RELAXED);
-    if (n < EV_MAX) {
+    if (ev_pipe) n &= EV_RING - 1;
+    if (n < ev_size) {
         struct timespec t;
         clock_gettime(CLOCK_MONOTONIC, &t);
         evs[n].frame = (uint32_t)port_frames;
         evs[n].us = (uint32_t)((uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u);
         evs[n].what = (uint16_t)what, evs[n].arg = (uint16_t)arg;
     }
+    if (what == 2 || (what == 3 && !arg)) {          /* the game thread's own time so far (10 us), and how often it was stopped: by others, by itself */
+        struct timespec c;
+        struct rusage u;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c), getrusage(RUSAGE_THREAD, &u);
+        pnd_ev(24, (int)(((uint64_t)c.tv_sec * 100000u + (uint64_t)c.tv_nsec / 10000u) & 0xFFFF));
+        pnd_ev(27, (int)(u.ru_nivcsw & 0xFFFF)), pnd_ev(28, (int)(u.ru_nvcsw & 0xFFFF));
+    }
 }
 static void ev_write(void)
 {
     if (ev_on <= 0)
         return;
+    if (ev_pipe) {
+        __atomic_store_n(&ev_stop, 1, __ATOMIC_RELEASE);
+        for (int i = 0; i < 30 && pthread_tryjoin_np(ev_thread, 0); i++) usleep(100000);       /* (three seconds at most) */
+        fprintf(stderr, "events: %u sent to the pipe, %u left out\n", ev_n - ev_lost, ev_lost);
+        return;
+    }
     FILE *f = fopen(getenv("PND_EVLOG"), "wb");
     if (f) {
-        fwrite(evs, sizeof *evs, ev_n < EV_MAX ? ev_n : EV_MAX, f);
+        fwrite(evs, sizeof *evs, ev_n < ev_size ? ev_n : ev_size, f);
         fclose(f);
     }
 }
@@ -367,8 +469,10 @@ static void rest_due(void)
             owed = 0;
         if (owed > 10000) {
             const struct timespec z = { 0, 1100000 };
+            pnd_ev(25, (int)(owed / 10));
             nanosleep(&z, 0);
             owed -= 1100, pnd_rests++;
+            pnd_ev(26, 0);
         }
     } else
         owed = 0;

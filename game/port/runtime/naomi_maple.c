@@ -152,6 +152,7 @@ void naomi_inputs(int steer, int accel, int brake, unsigned buttons)
     coin_was = coin;
 }
 
+
 /* --- the JVS I/O board ---------------------------------------------------------------------------------------------- */
 
 static const char board_name[] = "SEGA ENTERPRISES,LTD.;I/O BD JVS;837-13551 ;Ver1.00;98/10";
@@ -600,3 +601,10 @@ void naomi_maple_init(void)
         fprintf(stderr, PORT_NAME ": %s, %zu bytes: the EEPROM\n", path, n);
     }
 }
+#ifdef PORT_STATES                               /* save states (state.c) */
+void st_do(void *p, uint32_t n);
+void naomi_maple_state(void)
+{
+    st_do(eeprom, sizeof eeprom); st_do(&coins, sizeof coins); st_do(&coin_was, sizeof coin_was); st_do(rx, sizeof rx); st_do(rx_len, sizeof rx_len); st_do(kept, sizeof kept);
+}
+#endif

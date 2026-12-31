@@ -55,13 +55,14 @@ extern const sh4_tr_fn sh4_tr_fns[];
 #ifdef GAME_BLOCK_AT
 #define SH4_OV_LO GAME_BLOCK_AT
 #else
-#define SH4_OV_LO 0xFFFFFFF0u                    /* a game without code blocks */
+#define SH4_OV_LO 0xFFFFFFF0u                    /* a game without code blocks (another game) */
 #endif
 extern const uint16_t *sh4_ov_map;
 extern const sh4_tr_fn *sh4_ov_fns;
 extern u32 sh4_ov_n;
 extern int sh4_ov_id;
 const char *sh4_ov_name(int id);
+int sh4_ov_at(u32 pc);                           /* the block at this address: sh4_ov_id, or 100 + the one beside it (GAME_SUB_AT) */
 static inline unsigned sh4_tr_word(u32 pc)
 {
     u32 i = (pc - SH4_TR_LO) >> 1;

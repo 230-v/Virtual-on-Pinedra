@@ -57,9 +57,32 @@ static uint32_t map32(uint32_t a)
 }
 
 void von_mips_wrote(uint32_t a, uint32_t n);        /* von_mips.c */
+/* PND_VRAM_DIRECT=1: at each STARTRENDER, what changed in texture memory without passing here (the CPU's own stores) */
+#define SCAN_N 0x800000u                    /* a Dreamcast's 8 MB */
+static uint8_t *scan_mem; static int scan_on = -1;
+static void vram_scan(void)
+{
+    if (scan_on < 0) scan_on = getenv("PND_VRAM_DIRECT") != 0;
+    if (!scan_on) return;
+    static unsigned long n, bad;
+    if (!scan_mem) { scan_mem = malloc(SCAN_N); memcpy(scan_mem, VRAM64, SCAN_N); }
+    uint32_t lo = ~0u, hi = 0, c = 0;
+    if (memcmp(scan_mem, VRAM64, SCAN_N))
+        for (uint32_t a = 0; a < SCAN_N; a += 32)
+            if (memcmp(scan_mem + a, VRAM64 + a, 32)) { if (a < lo) lo = a; hi = a + 32; c += 32; memcpy(scan_mem + a, VRAM64 + a, 32); }
+    n++;
+    if (c) { bad++; extern unsigned long port_frames; fprintf(stderr, "vram_scan: frame %lu: %u bytes stored by the CPU itself, %06X-%06X (%lu of %lu renders)\n", port_frames, c, lo, hi, bad, n); }
+}
+void pnd_vr2_settle(void);
 void pvr_vram_write(uint32_t addr, const void *src, uint32_t n, int path32)
 {
     addr &= VRAM_MASK;
+    pnd_vr2_settle();
+    if (scan_on > 0 && scan_mem) {
+        const uint8_t *q = src;
+        if (!path32) { if (addr < SCAN_N) memcpy(scan_mem + addr, src, addr + n > SCAN_N ? SCAN_N - addr : n); }
+        else for (uint32_t i = 0; i + 4 <= n; i += 4) { uint32_t m = map32((addr + i) & VRAM_MASK); if (m < SCAN_N) memcpy(scan_mem + m, q + i, 4); }
+    }
     if (!path32) {
         if (addr + n > VRAM_MASK + 1)
             n = VRAM_MASK + 1 - addr;
@@ -605,6 +628,8 @@ static void end_of_list(void)
 {
     static const int bit[5] = {7, 8, 9, 10, 21};      /* SB_ISTNRM: opaque, opaque modifier, translucent, its modifier,
                                                          punch-through list done */
+    { extern volatile int pnd_lists_open; pnd_lists_open = ta.list < 3; }     /* (hw.c's vb_wait: more of this picture's lists to come) */
+    { extern int pvr_list_ended_; pvr_list_ended_ = 1; }
     { extern void pnd_ev(int what, int arg); pnd_ev(3, ta.list); }     /* Pinedra (local, ct_speed13.py, PND_EVLOG) */
     if (ta.list >= 0 && ta.list < 5)
         hw_raise_later(bit[ta.list], 10);
@@ -880,6 +905,13 @@ int pvr_ta_plain(void)
         ta_skip = getenv("PND_NO_TA") != 0 || pnd_vr2_on();
     return ta_skip && !ta.have_half && ta.list >= 0 && ta.list != 1 && ta.list != 3 && !ta.sprite && vertex_size(ta.vtype) == 32;
 }
+/* the same for corners of 64 bytes (another game's lamps, day_kernel.c) */
+int pvr_ta_plain64(void)
+{
+    if (ta_skip < 0)
+        ta_skip = getenv("PND_NO_TA") != 0 || pnd_vr2_on();
+    return ta_skip && !ta.have_half && ta.list >= 0 && ta.list != 1 && ta.list != 3 && !ta.sprite && vertex_size(ta.vtype) == 64;
+}
 void pvr_ta_plain_sent(uint32_t n)
 {
     ta_bytes += 32 * n;
@@ -1034,12 +1066,20 @@ void pvr_ta_write(const void *data, uint32_t bytes)
 /* TA_LIST_INIT: a new frame's lists, into the buffer TA_ISP_BASE names */
 void pnd_models_frame(void);            /* Pinedra (local, ct_models.py): the worker's strips in their places first */
 void pnd_models_wait(void);
+static int pvr_state_begun;                     /* a list init since the last STARTRENDER (state.c) */
+int pvr_list_ended_;                      /* an end of list since the last list init */
+unsigned long pvr_joined;
+extern unsigned long port_frames;
 void pvr_ta_list_init(void)
 {
+    pvr_list_ended_ = 0;
+    pvr_state_begun = 1;
     { extern void pnd_ev(int what, int arg); pnd_ev(2, 0); }     /* Pinedra (local, ct_speed13.py, PND_EVLOG) */
     pnd_models_frame();
     uint32_t key = REG(PVR + 0x124) & VRAM_MASK;   /* TA_ISP_BASE: where the TA puts this frame's polygons */
     struct tabuf *b = 0;
+    /* (2026-12-30) not where pictures may overlap (PND_OVERLAP): the game has two addresses, and the buffer of this one was often still read by the core for the
+       picture before the last: one of another game's scenes waited 6 ms a picture for it. There the oldest buffer is taken; STARTRENDER finds the newest of an address */
     for (int i = 0; i < TABUFS; i++)
         if (bufs[i].key == key && bufs[i].frame) {
             b = &bufs[i];
@@ -1196,11 +1236,18 @@ static void render_to_texture(uint32_t addr)
 
 void pvr_start_render(void)
 {
+#if defined(PORT_DCVO) || defined(PORT_VOARC)
+    { extern void vo_cheats(void); vo_cheats(); }          /* (pnd_speed.c) */
+#endif
+#ifdef PORT_VOARC
+    { extern void von_test_hooks(void); if (getenv("VON_DUMP")) von_test_hooks(); }
+#endif
 #ifdef PORT_DC
     { extern unsigned long render_vsync, port_vsyncs; render_vsync = port_vsyncs; }      /* (hw.c, hw_due_now) */
     { extern void von_test_hooks(void); von_test_hooks(); }
 #endif
     { extern void pnd_ev(int what, int arg); pnd_ev(1, 0); }     /* Pinedra (local, ct_speed13.py, PND_EVLOG) */
+    pvr_state_begun = 0;
     pnd_models_wait();
     /* PARAM_BASE: the block the render reads. Kamui puts the TA's polygons (TA_ISP_BASE) in it at an offset (0x10B100
        above 0x400000): the render takes the buffer whose base is the nearest at or above it */
@@ -1233,7 +1280,10 @@ void pvr_start_render(void)
         extern void pnd_hud_frame(void) __attribute__((weak));
         if (pnd_hud_frame)
             pnd_hud_frame();
+        extern void aim_draw(void) __attribute__((weak));      /* the crosshairs (aim.c) */
+        if (aim_draw) aim_draw();
     }
+    vram_scan();
     pnd_tadump(b, renders, to_texture);
     int vr2 = b ? pnd_vr2_render((int)(b - bufs), to_texture) : 0;
     if (!port_headless && b) {
@@ -1284,3 +1334,13 @@ void port_pvr_init(void)
 {
     pvr_debug = getenv("PORT_DEBUG_PVR") != 0;
 }
+#ifdef PORT_STATES                               /* save states (state.c) */
+void st_do(void *p, uint32_t n);
+int st_loading(void);
+int pvr_state_quiet(void) { return cur && !ta_frame_bytes && pvr_state_begun; }
+void pvr_state(void)
+{
+    st_do(&rtt_addr, sizeof rtt_addr);
+    if (st_loading()) pvr_ta_list_init();            /* the list that was begun and empty */
+}
+#endif

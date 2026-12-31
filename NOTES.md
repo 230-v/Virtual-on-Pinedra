@@ -414,3 +414,13 @@ The film is 29.97 a second (2205 pictures, 320 x 448, MPEG 1, ADX sound); on the
   `forced_scandoubler` and its OSD. Not seen on a CRT.
 
 Watched by the player on the MiSTer (2026-12-29, the program of the install package): the film looks right and its music ends at the right time. Nothing more to do for it.
+
+## Towards 1.0 (2026-12-30 and 31)
+- Save states (`state.c`, `aim.c`): taken at a quiet safe point; restoring starts the program anew with the state. The Dreamcast version stands 0.15 s for a save and has it on the card after 4 s; the arcade version writes straight to the card and stands 0.8 s.
+  Its restore takes 12 s: the start locks the program (93 MB) and the ROM (117 MB) in memory (`pnd_place`, `PND_MLOCK`), which keeps loads short later; left so.
+- The menu (`game/mister/osd.txt`, `osd_put.py`): the core's lines for a program of its own, put there by Pinedra Collection's `pinedra_osd.py`. Without that file on the card there are no lines.
+  MiSTer's main program does not hear keys for some 30 s after a core's start.
+- Pause: a line of its own. The core does not tell a program whether the menu is open, so there is no "pause while the menu is open".
+- Cheats (`vo_cheats`, `pnd_speed.c`), both versions: Enemy Idle (record +20h+1 = 8, the game's own "nobody steers"), Infinite Time (round counter 0C1A0284 / 8CCF0284 held), One Hit Kills also empties the enemy's V-Armour (+1D4 arcade, +1D8 Dreamcast).
+- Region (arcade): the game asks the BIOS once (0C032B88), only for its warning screen: every region but Japan starts without it (`von_k_032b88`, `VO_REGION`).
+- Sound: a voice's first sample was left out at key on; coded (ADPCM) voices then ran at a wrong scale and off centre (the Dreamcast version's "game over"). Fixed in `key_on`, `aica.c`.

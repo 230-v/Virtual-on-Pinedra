@@ -148,8 +148,8 @@ static void *watch(void *arg)
             if (localtime_r(&at, &tm)) strftime(when, sizeof when, "%H:%M:%S", &tm);
             double pct[2];
             for (int i = 0; i < 2; i++) pct[i] = all[i] > was_all[i] ? 100.0 * (double)(busy[i] - was_busy[i]) / (double)(all[i] - was_all[i]) : 0;
-            int n = snprintf(line, sizeof line, "%s frames %lu-%lu: %u late (the game's work %u, the graphics core %u, other %u)%s; cores busy %.0f %% %.0f %%; USB %.0f/s; others:",
-                             when, f, f1, g1 - g + c1 - c + o1 - o, g1 - g, c1 - c, o1 - o, most, pct[0], pct[1], (double)(irq - was_irq) / secs);
+            int n = snprintf(line, sizeof line, "%s frames %lu-%lu (%.1f a second): %u late (the game's work %u, the graphics core %u, other %u)%s; cores busy %.0f %% %.0f %%; USB %.0f/s; others:",
+                             when, f, f1, (double)(f1 - f) / secs, g1 - g + c1 - c + o1 - o, g1 - g, c1 - c, o1 - o, most, pct[0], pct[1], (double)(irq - was_irq) / secs);
             for (int k = 0; k < 5; k++) {
                 struct proc *top = 0;
                 for (int i = 0; i < PROCS; i++)
