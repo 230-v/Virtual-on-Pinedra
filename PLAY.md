@@ -61,6 +61,7 @@ For two players choose Versus.
 | Cheats | *Invincible* and *One Hit Kills* for each player (P1, P2); *Enemy Idle*: the computer's machine stands still, for training; *Infinite Time*: the round's clock stops. All off to begin with. |
 | Savestate Slot, Save state, Restore state | four save states. On a keyboard: Alt-F1 saves, F1 restores. *Savestates to SDCard: Off* keeps them in memory only, until the MiSTer is switched off. "State 1 saved" appears when it is written; do not switch off before. A state that cannot be loaded says so and the game goes on. |
 | Region | arcade version only: Japan, USA or Export; the game starts again |
+| CPU Clock | the speed of the MiSTer's processor: 1000 MHz (the default), 800 or 1200. It changes at once, the game goes on. If your MiSTer gets hot or crashes, take 800: the game runs almost the same. 1200 is not needed, and not every MiSTer is stable with it |
 | Pause | the game stands still until you switch it off again |
 | Reset | starts the game again |
 
@@ -70,7 +71,7 @@ Save states are kept where MiSTer's own cores keep theirs: `savestates/Arcade` (
 
 **Good to know**
 
-- The processor runs at 1000 MHz while you play. For 1200, put a file `clock.txt` containing `1200` into `games/virtualon`.
+- The processor runs at 1000 MHz while you play; *CPU Clock* in the menu changes that. (A file `clock.txt` in `games/virtualon` with 800 or 1200 in it still works, as long as the menu is at 1000.)
 - **Frame rate display.** It follows Pinedra Collection's own setting, *Performance overlay*.
 - **Graphics.** *Pinedra optimised* (the default) draws distant surfaces from smaller copies of their textures: faster, and a little softer far away. *Like the arcade* draws every texture as the original does, in both versions; the boss Bradtos then runs at about 30 frames a second instead of 60. It is chosen before the game starts: a line `graphics=original` (or `graphics=optimised`) in `games/virtualon/settings.cfg` (Dreamcast: `games/virtualon/dc/settings.cfg`), or in `pinedra/settings/virtualon.cfg`, where Pinedra Collection would keep it.
 - Not quite at full speed: the first seconds of a fight. The slow motion when a machine is destroyed is the game's own.

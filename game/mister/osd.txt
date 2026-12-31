@@ -21,3 +21,4 @@ fps        = FPS Counter: Off, On
 [System]
 -
 region     = Region: Japan, USA, Export
+clock      = CPU Clock: 1000, 800, 1200

@@ -337,15 +337,20 @@ static void cross(float x, float y, float s)
 /* the OSD's line "reset" (any game's osd.txt): the program ends with 9 and its start script starts it again. RESET_AT=N: at picture N, for tests */
 static void reset_line(void)
 {
-    static int bit, bits, have = -1, region; static uint64_t was; static unsigned long at;
+    static int bit, bits, have = -1, region, clock; static uint64_t was; static unsigned long at;
     if (have < 0) {
-        const char *e = getenv("RESET_AT"); region = pnd_vr2_osd ? aim_osd("region") : -1;      /* (a game that has the line reads it at its start only) */ at = e ? strtoul(e, 0, 10) : 0;
+        const char *e = getenv("RESET_AT"); region = pnd_vr2_osd ? aim_osd("region") : -1, clock = pnd_vr2_osd ? aim_osd("clock") : -1;      /* (a game that has the line reads it at its start only) */ at = e ? strtoul(e, 0, 10) : 0;
         have = pnd_vr2_osd && osd_line("reset", &bit, &bits);
         if (have) was = pnd_vr2_osd(1);
     }
     const uint64_t now = have ? pnd_vr2_osd(1) : 0;
     if ((have && (now ^ was) >> bit & 1) || (at && port_frames == at)) { fprintf(stderr, "reset: chosen in the OSD at picture %lu\n", port_frames); fflush(0); _exit(9); }
     if (region >= 0 && aim_osd("region") != region) { fprintf(stderr, "reset: another region at picture %lu\n", port_frames); fflush(0); _exit(9); }
+    if (clock >= 0 && aim_osd("clock") != clock) {      /* the processor's clock, while the game goes on: the start script sees /tmp/pnd_clock and sets it */
+        static const int mhz[4] = { 1000, 800, 1200, 1000 }; const int n = mhz[(clock = aim_osd("clock")) & 3]; FILE *f = fopen("/tmp/pnd_clock.new", "w");
+        if (f) fprintf(f, "%d\n", n), fclose(f), rename("/tmp/pnd_clock.new", "/tmp/pnd_clock");
+        fprintf(stderr, "clock: %d MHz chosen in the OSD at picture %lu\n", n, port_frames);
+    }
     was = now;
 }
 #ifdef PORT_STATES

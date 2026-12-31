@@ -432,3 +432,7 @@ Watched by the player on the MiSTer (2026-12-29, the program of the install pack
 - The Dreamcast version's film: four more of its decoder's routines by hand: 33.4 ms a picture, its full 30 a second (38.6 before). `FILM_LOG=FILE` writes when each picture is done; "late pictures" say nothing during the film.
 - Long runs on the MiSTer: Dreamcast 25 minutes, arcade 15 minutes, no fault. Fights 57 to 60 fps in both.
 - `releases/TAG.sha256`: the programs tested on the MiSTer; GitHub builds from this source and publishes only the same ones.
+
+**1.1.1** (2026-12-31)
+- "CPU Clock" in the menu (`osd.txt`, clock): `aim.c` writes the choice to /tmp/pnd_clock, `run.sh`'s watcher sets it within a second. `osd_put.py --without=region` leaves the region out for the Dreamcast version; the other lines keep their bits.
+- At 800 MHz: arcade fights 59.6 to 59.7 fps, 11 to 13 ms of work a picture (10 to 12 at 1000), scenes load up to 1.3 s (1.2); Dreamcast 58.3 to 59.8.

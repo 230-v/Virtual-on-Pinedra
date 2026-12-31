@@ -4,11 +4,12 @@ import sys
 sys.path.insert(0, '/media/fat/pinedra')
 import pinedra_osd as o
 text = '--text' in sys.argv
-a = [x for x in sys.argv[1:] if x != '--text']
+without = [x[10:] for x in sys.argv if x.startswith('--without=')]      # (a line this version has no use for; the others keep their bits)
+a = [x for x in sys.argv[1:] if x[:2] != '--']
 rest = [i for i in open(a[1]).read().replace('\n', '').split(';') if i]
 draw = [i for i in rest if i[0] == 'P']                 # the Video page
 last = [i for i in rest if i[0] != 'P' and i != '-']      # what MiSTer does not draw: at the end
-E = o.parse(a[0])
+E = [e for e in o.parse(a[0]) if e[0] in ('page', 'sep') or e[1] not in without]
 # 2026-12-31: the save states stand on the main page, as in most cores, and a page with a single line needs no page; "Cheats" stays one, whatever is in it. The lines' bits stay, so
 # saved choices do too. Order: the pages, the save states, the single lines, then Pause and Reset
 # (the user approved this order for all games: Video at the top, with the frame counter; the game's own Video lines join the core's page of that name)
@@ -20,7 +21,7 @@ video = [e[:-1] + (1,) for e in video]
 up = []
 for p in [e for e in E if e[0] == 'page' and e[2] not in ('Cheats', 'Video')]:
     own = [e for e in E if e[0] not in ('page', 'sep') and e[-1] == p[1]]
-    if p[2] == 'Savestates' or len(own) == 1:
+    if p[2] in ('Savestates', 'System') or len(own) == 1:
         E = [e for e in E if e != p and not (e[0] != 'page' and e[-1] == p[1])]
         up += [('sep', 0)] * (p[2] == 'Savestates' or not up or up[-1][1] == 'loadstate') + [e[:-1] + (0,) for e in own]
 E += up
