@@ -2,6 +2,9 @@
    then Y (four of 8 x 8), or with form 1 two such halves with U and V for each 16 x 8; out go UYVY pixels in texture memory. A write of the
    destination (0x148) begins a picture, its size in blocks is in 0x14C; the interrupt (bit 6) comes with the last block. */
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include "port.h"
 #define REG(a) (*(volatile uint32_t *)(uintptr_t)port_hi(a))
@@ -19,6 +22,15 @@ static void line(uint8_t *to, const uint8_t *y, const uint8_t *u, const uint8_t 
 {
     for (int i = 0; i < 4; i++) to[4 * i] = u[i], to[4 * i + 1] = y[2 * i], to[4 * i + 2] = v[i], to[4 * i + 3] = y[2 * i + 1];
 }
+/* FILM_LOG=FILE, for tests: when each of the film's pictures is begun and complete, in us */
+static void film_log(int begun)
+{
+    static int on = -1; static FILE *f; struct timespec t;
+    if (on < 0) { const char *e = getenv("FILM_LOG"); on = e && (f = fopen(e, "w")) != 0; }
+    if (!on) return;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    fprintf(f, "%d %lu\n", begun, (unsigned long)(t.tv_sec % 100000 * 1000000ul + (unsigned long)t.tv_nsec / 1000)); if (!begun) fflush(f);
+}
 static void block(const uint8_t *b, uint32_t ctrl)
 {
     const uint32_t wide = (ctrl & 63) + 1, high = (ctrl >> 8 & 63) + 1, single = ctrl >> 16 & 1;
@@ -34,6 +46,7 @@ static void block(const uint8_t *b, uint32_t ctrl)
     }
     if (single) pvr_vram_write(at, out, 512, 0);
     REG(COUNT) = ++n;
+    if (n == 1 || n == wide * high) film_log(n == 1);
     if (n == wide * high) hw_raise_later(6, 20), n = 0;
 }
 void dc_yuv_put(const uint8_t *p, uint32_t bytes)

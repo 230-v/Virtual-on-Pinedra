@@ -1,4 +1,5 @@
-# Keeps the release page of each releases/TAG.md (its first line is the title), and gives the newest one the zip of the MiSTer's files (no game files, no built programs).
+# The release page of each releases/TAG.md (its first line is the title). For the newest one, both programs are built here from this source, without any game files, and published
+# only if they are, to the last bit, the ones that were tested on a MiSTer (releases/TAG.sha256).
 name: release
 on:
   push:
@@ -11,20 +12,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - env:
+      - name: build
+        run: |
+          tag=$(ls releases/*.md | sort -V | tail -n 1 | xargs basename -s .md)
+          echo "tag=$tag" >> "$GITHUB_ENV"
+          ./make.sh "${tag#v}"
+          sha256sum game/build/native/von.mister dcvo/build/native/dcvo.mister
+          sha256sum -c "releases/$tag.sha256"
+      - name: publish
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           for f in releases/*.md; do
-            tag=$(basename "$f" .md); pre=
-            case $tag in *beta*) pre=--prerelease ;; esac
+            t=$(basename "$f" .md); pre=
+            case $t in *beta*) pre=--prerelease ;; esac
             title=$(sed -n '1s/^# //p' "$f"); sed '1,2d' "$f" > notes.md
-            if gh release view "$tag" > /dev/null 2>&1; then gh release edit "$tag" --title "$title" --notes-file notes.md
-            else gh release create "$tag" --verify-tag $pre --title "$title" --notes-file notes.md; fi
+            if gh release view "$t" > /dev/null 2>&1; then gh release edit "$t" --title "$title" --notes-file notes.md; continue; fi
+            if [ "$t" = "$tag" ]; then
+              z="virtual-on-mister-${t#v}.zip virtualon-mister-${t#v}.tar.gz"; sha256sum $z > SHA256SUMS
+              gh release create "$t" --verify-tag $pre --title "$title" --notes-file notes.md $z SHA256SUMS
+            else gh release create "$t" --verify-tag $pre --title "$title" --notes-file notes.md; fi
           done
-          tag=$(ls releases/*.md | sort -V | tail -n 1 | xargs basename -s .md)
-          v=${tag#v}; zip=virtual-on-mister-files-${v%-beta}.zip
-          game/tools/package.sh --no-programs "$zip"
-          sha256sum "$zip" > SHA256SUMS
-          gh release upload "$tag" --clobber "$zip" SHA256SUMS
-          gh release delete-asset "$tag" virtual-on-pinedra-mister-files.zip --yes 2> /dev/null || true      # its earlier name

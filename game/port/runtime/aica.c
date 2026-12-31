@@ -1016,6 +1016,9 @@ static inline uint32_t tr_shift(int type, uint32_t rm, uint32_t amount, int *car
 #define GONE(a, n) do { arm.r[15] = (a); left += (n); goto out; } while (0)
 /* the interpreter's instruction: out at it, not done */
 #define STEP(a, n) do { arm.r[15] = (a); left += (n) + 1; goto out; } while (0)
+#if defined(__arm__) && __has_include("sh4_jit_blocks.h")
+#include "aica_jit.h"
+#else
 #if defined(PORT_DC)
 #include "aica_tr_dc.h"
 #else
@@ -1032,6 +1035,7 @@ static void tr_verify(void)
     tr_ok = ok;
     if (ok != said) { said = ok; fprintf(stderr, "aica: the sound driver %s\n", ok ? "translated" : "interpreted"); }
 }
+#endif
 static void tr_compare(int room);
 static unsigned long long tr_done, tr_stepped;
 /* the ARM's next `room` instructions; returns how many too many (a block is not left half done) */

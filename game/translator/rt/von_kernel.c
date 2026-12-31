@@ -13,6 +13,12 @@
      0C039B30  zlib's inflate_fast                                                 (von_k_039b30)
      0C0360D0  zlib's adler32                                                      (von_k_0360d0)
      8C060BF4  the film's cosine transform, the Dreamcast version's alone          (von_k_060bf4)
+     8C061718  the film's macroblock from two pictures, the same                    (von_k_061718)
+     8C0613C4  the film's macroblock from one picture                               (von_k_0613c4)
+     8C061300  the film's macroblock from no other picture                          (von_k_061300)
+     8C061950  a block of 8 x 8 fetched from a picture, between its points or not   (von_k_061950)
+     8C060ED8  a block's coefficients out of the film's bits, with the mean first   (von_k_060ed8)
+     8C060F78  the same without it                                                  (von_k_060f78)
 
    Each is asked at the entry of the translated function (von_tr.py puts the call there) and returns 0, with nothing
    touched, where the case is not one it knows: the translation goes on. VON_NATIVE=0: never. What it leaves: RAM, the
@@ -785,8 +791,11 @@ static int cut_strips(struct out *o, u32 list, u32 flags, int kind)
                 sh4c.r[4] = (u32)id[0]; sh4c.r[5] = (u32)id[1]; sh4c.r[6] = (u32)id[2];
                 sh4c.r[15] = sp - 48; sh4c.pr = G(0x0C025DD8u); sh4c.pc = G(0x0C0259A0u);
                 do {
+#ifndef SH4_JIT
                     if (sh4c.pc == G(0x0C0259A0u)) CUT_FN();
-                    else { sh4_tr_fn f = sh4_tr_at(sh4c.pc); if (f) f(); else sh4_step(0); }
+                    else
+#endif
+                    { sh4_tr_fn f = sh4_tr_at(sh4c.pc); if (f) sh4_tr_enter(f); else sh4_step(0); }
                 } while (sh4c.pc != G(0x0C025DD8u));
                 m = (s32)sh4c.r[0];
             }
@@ -1036,8 +1045,339 @@ int von_k_060bf4(void)
 #endif
     return 1;
 }
+/* 8C061718 (2026-12-31): a macroblock's six blocks as the mean of two predictions, rounded up, and where a block is coded (r6, from bit 31 down) its differences added, cut to 0 to 255 by
+   the game's table. r4: where to, r5: +0 the table, +4 the differences (16 bits), +8 the first prediction (the result is left there too), +12 the second */
+int von_k_061718(void)
+{
+    const u32 to = sh4c.r[4], st = sh4c.r[5], coded = sh4c.r[6];
+    if (!on() || (st & 3) || !SH4_RAM1(st)) return 0;
+    const u32 cut = W(st), diff = W(st + 4), one = W(st + 8), two = W(st + 12);
+    if (!SH4_RAM1(cut) || !SH4_RAM1(diff) || !SH4_RAM1(one) || !SH4_RAM1(two) || (diff & 1) || (one & 7)) return 0;
+    const int sq = to >> 26 == 0x38;              /* by the store queues to the graphics chip's converter (the film's way), or to memory */
+    if (sq ? (to & 31) != 0 : !SH4_RAM1(to) || (to & 7)) return 0;
+#define FAR_(a, n, b, m) ((a) + (n) <= (b) || (b) + (m) <= (a))
+    if (!FAR_(one, 384, two, 384) || !FAR_(diff, 768, one, 384) || !FAR_(cut - 1024, 2048, one, 384)) return 0;
+    if (!sq && (!FAR_(one, 384, to, 384) || !FAR_(two, 384, to, 384) || !FAR_(diff, 768, to, 384) || !FAR_(cut - 1024, 2048, to, 384))) return 0;
+#undef FAR_
+    static u32 seen; static int plain;           /* the table is a plain cut for -256 to 511 */
+    if (seen != cut) { const uint8_t *t = P(cut); plain = 1; for (int i = -256; i < 512; i++) if (t[i] != (i < 0 ? 0 : i > 255 ? 255 : i)) plain = 0; seen = cut; }
+    uint8_t *a = P(one); const uint8_t *b = P(two); const int16_t *q = P(diff);
+    int count = 24;
+    for (int k = 0; k < 6; k++, a += 64, b += 64, q += 64) {
+        __builtin_prefetch(b + 64); __builtin_prefetch(a + 64); __builtin_prefetch(q + 64); __builtin_prefetch(q + 96);
+        if (!(coded << k >> 31)) {
+            for (int i = 0; i < 64; i += 16) { const uint8x16_t r = vrhaddq_u8(vld1q_u8(a + i), vld1q_u8(b + i)); vst1q_u8(a + i, r); }
+            count += 620;
+        } else {
+            int16x8_t lo = vdupq_n_s16(0), hi = lo, s[8];
+            for (int i = 0; i < 8; i++) {
+                s[i] = vqaddq_s16(vreinterpretq_s16_u16(vmovl_u8(vrhadd_u8(vld1_u8(a + 8 * i), vld1_u8(b + 8 * i)))), vld1q_s16(q + 8 * i));
+                lo = vminq_s16(lo, s[i]); hi = vmaxq_s16(hi, s[i]);
+            }
+            int16x4_t l = vpmin_s16(vget_low_s16(lo), vget_high_s16(lo)), h = vpmax_s16(vget_low_s16(hi), vget_high_s16(hi));
+            l = vpmin_s16(l, l), l = vpmin_s16(l, l), h = vpmax_s16(h, h), h = vpmax_s16(h, h);
+            if (plain && vget_lane_s16(l, 0) >= -256 && vget_lane_s16(h, 0) < 512)
+                for (int i = 0; i < 8; i++) { const uint8x8_t r = vqmovun_s16(s[i]); vst1_u8(a + 8 * i, r); }
+            else
+                for (int i = 0; i < 64; i++) a[i] = *(const uint8_t *)P(cut + (u32)(((a[i] + b[i] + 1) >> 1) + q[i]));
+            count += 810;
+        }
+        const u32 d = to + 64 * (u32)k;
+        if (sq) for (u32 i = 0; i < 64; i += 32) { memcpy(hw_sq_kept[((d + i) >> 5) & 1], a + i, 32); hw_sq_flush_interp(d + i); }
+        else memcpy(P(d), a, 64);
+#ifdef SH4_TR_CHECK
+        for (u32 i = 0; i < 64; i++) SH4_WLOG(one + 64 * (u32)k + i, 1, a[i]);
+        for (u32 i = 0; i < 64; i += 4) SH4_WLOG(d + i, 4, W(one + 64 * (u32)k + i));
+#endif
+    }
+    sh4c.r[0] = cut;
+    sh4_budget -= count;
+    sh4c.pc = sh4c.pr;
+#ifdef SH4_TR_CHECK
+    { static int n; if (n++ < 3) printf("8C061718 done by hand (%d)\n", count); }
+#endif
+    return 1;
+}
+/* the game's cutting table: t[i] = i + *o cut to 0 to 255, for i + *o from -256 to 511? */
+static int cut_plain(u32 cut, int *o)
+{
+    static u32 seen; static int plain, off;
+    if (seen != cut) {
+        const uint8_t *t = P(cut); off = t[0] < 255 ? t[0] : 0; plain = 1;
+        for (int i = -256; i < 512; i++) if (t[i - off] != (i < 0 ? 0 : i > 255 ? 255 : i)) plain = 0;
+        seen = cut;
+    }
+    *o = off; return plain;
+}
+/* eight rows' least and greatest */
+static inline void range(const int16x8_t *s, int *least, int *most)
+{
+    int16x8_t lo = s[0], hi = s[0];
+    for (int i = 1; i < 8; i++) lo = vminq_s16(lo, s[i]), hi = vmaxq_s16(hi, s[i]);
+    int16x4_t l = vpmin_s16(vget_low_s16(lo), vget_high_s16(lo)), h = vpmax_s16(vget_low_s16(hi), vget_high_s16(hi));
+    l = vpmin_s16(l, l), l = vpmin_s16(l, l), h = vpmax_s16(h, h), h = vpmax_s16(h, h);
+    *least = vget_lane_s16(l, 0); *most = vget_lane_s16(h, 0);
+}
+/* a block's 64 bytes to the converter by the store queues, or to memory */
+static inline void block_out(u32 d, const uint8_t *a)
+{
+    if (d >> 26 == 0x38) for (u32 i = 0; i < 64; i += 32) { memcpy(hw_sq_kept[((d + i) >> 5) & 1], a + i, 32); hw_sq_flush_interp(d + i); }
+    else memcpy(P(d), a, 64);
+#ifdef SH4_TR_CHECK
+    for (u32 i = 0; i < 64; i += 4) { u32 v; memcpy(&v, a + i, 4); SH4_WLOG(d + i, 4, v); }
+#endif
+}
+static inline int out_ok(u32 to) { return to >> 26 == 0x38 ? !(to & 31) : SH4_RAM1(to) && !(to & 7); }
+static int by_hand(u32 at, int count)
+{
+    (void)at;
+    sh4_budget -= count;
+    sh4c.pc = sh4c.pr;
+#ifdef SH4_TR_CHECK
+    { static u32 told[16]; static int n; int i = 0; while (i < n && told[i] != at) i++; if (i == n && n < 16) { told[n++] = at; printf("%08X done by hand (%d)\n", at, count); } }
+#endif
+    return 1;
+}
+/* 8C0613C4: r4 where to, r5: +0 the table, +4 the differences, +8 the prediction (the result is left there too), r6 which blocks have differences */
+int von_k_0613c4(void)
+{
+    const u32 to = sh4c.r[4], st = sh4c.r[5], coded = sh4c.r[6];
+    if (!on() || (st & 3) || !SH4_RAM1(st)) return 0;
+    const u32 cut = W(st), diff = W(st + 4), one = W(st + 8);
+    if (!SH4_RAM1(cut) || !SH4_RAM1(diff) || !SH4_RAM1(one) || (diff & 1) || (one & 7) || !out_ok(to)) return 0;
+    if (!(diff + 768 <= one || one + 384 <= diff) || !(cut + 1024 <= one || one + 384 <= cut - 1024)) return 0;
+    int o, count = 30; const int plain = cut_plain(cut, &o);
+    uint8_t *a = P(one); const int16_t *q = P(diff);
+    const int16x8_t vo = vdupq_n_s16((int16_t)o);
+    for (int k = 0; k < 6; k++, a += 64, q += 64) {
+        __builtin_prefetch(a + 64); __builtin_prefetch(q + 64); __builtin_prefetch(q + 96);
+        if (coded << k >> 31) {
+            int16x8_t s[8]; int l, h;
+            for (int i = 0; i < 8; i++) s[i] = vqaddq_s16(vqaddq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(a + 8 * i))), vld1q_s16(q + 8 * i)), vo);
+            range(s, &l, &h);
+            if (plain && l >= -256 && h < 512) for (int i = 0; i < 8; i++) vst1_u8(a + 8 * i, vqmovun_s16(s[i]));
+            else for (int i = 0; i < 64; i++) a[i] = *(const uint8_t *)P(cut + (u32)(a[i] + q[i]));
+#ifdef SH4_TR_CHECK
+            for (u32 i = 0; i < 64; i++) SH4_WLOG(one + 64 * (u32)k + i, 1, a[i]);
+#endif
+            count += 480;
+        }
+        block_out(to + 64 * (u32)k, a);
+        count += 34;
+    }
+    sh4c.r[0] = cut;
+    return by_hand(0x8C0613C4u, count);
+}
+/* 8C061300: r4 the values, r5 where to, r6 a number, then six times {where in the picture, the room between its rows}, r7 the table; from the block on
+   where the number is the count of those left, the values are taken 16 lower */
+int von_k_061300(void)
+{
+    const u32 in = sh4c.r[4], to = sh4c.r[5], list = sh4c.r[6], cut = sh4c.r[7];
+    if (!on() || (in & 1) || (list & 3) || !SH4_RAM1(in) || !SH4_RAM1(list) || !SH4_RAM1(cut) || !out_ok(to)) return 0;
+    for (u32 k = 0; k < 6; k++) { const u32 d = W(list + 8 * k + 4), st = W(list + 8 * k + 8); if (!SH4_RAM1(d) || (d & 7) || (st & 7) || st > 8192) return 0; }
+    int o, low = 0, count = 30; const int plain = cut_plain(cut, &o);
+    const int16_t *q = P(in);
+    for (u32 k = 0; k < 6; k++, q += 64) {
+        const u32 d = W(list + 8 * k + 4), st = W(list + 8 * k + 8);
+        if (W(list) == 6 - k) low += 16;
+        uint8_t b[64] __attribute__((aligned(16)));
+        int16x8_t s[8]; int l, h; const int16x8_t vo = vdupq_n_s16((int16_t)(o - low));
+        __builtin_prefetch(q + 64); __builtin_prefetch(q + 96);
+        for (int i = 0; i < 8; i++) s[i] = vqaddq_s16(vld1q_s16(q + 8 * i), vo);
+        range(s, &l, &h);
+        if (plain && l >= -256 && h < 512) for (int i = 0; i < 8; i++) vst1_u8(b + 8 * i, vqmovun_s16(s[i]));
+        else for (int i = 0; i < 64; i++) b[i] = *(const uint8_t *)P(cut + (u32)(q[i] - low));
+        for (u32 i = 0; i < 8; i++) {
+            memcpy(P(d + st * i), b + 8 * i, 8);
+#ifdef SH4_TR_CHECK
+            for (u32 j = 0; j < 8; j++) SH4_WLOG(d + st * i + j, 1, b[8 * i + j]);
+#endif
+        }
+        block_out(to + 64 * k, b);
+        count += 400;
+    }
+    sh4c.r[0] = cut - (u32)low;
+    return by_hand(0x8C061300u, count);
+}
+/* 8C061950: r4: +0 four routines by the source's low two bits, +24 where to, +32 the room between a picture's rows, +36 the source, +40 a second one (the row below) */
+static int fetch(u32 way)
+{
+    const u32 st = sh4c.r[4];
+    if (!on() || (st & 3) || !SH4_RAM1(st)) return 0;
+    const u32 to = W(st + 24), row = W(st + 32), src = W(st + 36);
+    if (!way) way = W(st + 4 * (src & 3)) & 0x1FFFFFFFu;
+    if (row < 8 || row > 8192 || (to & 7) || !SH4_RAM1(to) || !SH4_RAM1(src) || !(src + 8 * row + 16 <= to || to + 64 <= src)) return 0;
+    /* (the two means of two: what is added before halving is 1 for a row's first point, then the last bit of the sum before: the original's shar leaves it in T) */
+    const uint8x8_t one_ = vdup_n_u8(1);
+    const uint8_t *a = P(src); uint8_t *w = P(to); u32 r0; int count;
+    for (u32 i = 0; i < 8; i += 2) __builtin_prefetch(a + row * i);
+    switch (way) {
+    case 0x0C061964u: case 0x0C0619B4u: case 0x0C0619DCu:
+        if (way == 0x0C0619B4u && (src & 1)) return 0;
+        if (way == 0x0C0619DCu && (src & 3)) return 0;
+        if (way != 0x0C061964u && (row & 3)) return 0;
+        for (u32 i = 0; i < 8; i++) vst1_u8(w + 8 * i, vld1_u8(a + row * i));
+        if (way == 0x0C061964u) r0 = (u32)(int8_t)a[8 * row], count = 250;
+        else if (way == 0x0C0619B4u) memcpy(&r0, a + 7 * row, 4), count = 130;
+        else memcpy(&r0, a + 4 * row + 4, 4), count = 60;
+        break;
+    case 0x0C061A30u: case 0x0C061B78u: {
+        const u32 two = W(st + 40);
+        if (!SH4_RAM1(two) || !(two + 8 * row + 16 <= to || to + 64 <= two)) return 0;
+        const uint8_t *b = P(two);
+        if (way == 0x0C061A30u) for (u32 i = 0; i < 8; i++) {
+            const uint8x8_t x = vld1_u8(a + row * i), y = vld1_u8(b + row * i), odd = vand_u8(veor_u8(x, y), one_);
+            uint64x1_t t = vreinterpret_u64_u8(odd); t = veor_u64(t, vshl_n_u64(t, 8)); t = veor_u64(t, vshl_n_u64(t, 16)); t = veor_u64(t, vshl_n_u64(t, 32));
+            vst1_u8(w + 8 * i, vadd_u8(vhadd_u8(x, y), vbic_u8(odd, vreinterpret_u8_u64(vshl_n_u64(t, 8)))));
+        }
+        else for (u32 i = 0; i < 8; i++) {
+            const uint8_t *x = a + row * i, *y = b + row * i;
+            vst1_u8(w + 8 * i, vrshrn_n_u16(vaddq_u16(vaddl_u8(vld1_u8(x), vld1_u8(y)), vaddl_u8(vld1_u8(x + 1), vld1_u8(y + 1))), 2));
+        }
+        r0 = w[63], count = way == 0x0C061A30u ? 580 : 720;
+        break; }
+    case 0x0C061AD4u:
+        for (u32 i = 0; i < 8; i++) {
+            const uint8x8_t x = vld1_u8(a + row * i), y = vld1_u8(a + row * i + 1), odd = vand_u8(veor_u8(x, y), one_);
+            vst1_u8(w + 8 * i, vadd_u8(vhadd_u8(x, y), vbic_u8(odd, veor_u8(x, vdup_lane_u8(x, 0)))));
+        }
+        r0 = to + 56, count = 460;
+        break;
+    default: return 0;
+    }
+#ifdef SH4_TR_CHECK
+    if (way == 0x0C061964u) for (u32 i = 0; i < 64; i += 8) { SH4_WLOG(to + i, 4, W(to + i)); for (u32 j = 4; j < 8; j++) SH4_WLOG(to + i + j, 1, w[i + j]); }
+    else if (way == 0x0C0619B4u || way == 0x0C0619DCu) for (u32 i = 0; i < 64; i += 4) SH4_WLOG(to + i, 4, W(to + i));
+    else for (u32 i = 0; i < 64; i++) SH4_WLOG(to + i, 1, w[i]);
+#endif
+    sh4c.r[0] = r0;
+    return by_hand(0x8C000000u | way, count);
+}
+int von_k_061950(void) { return fetch(0); }
+int von_k_061a30(void) { return fetch(0x0C061A30u); }
+int von_k_061ad4(void) { return fetch(0x0C061AD4u); }
+int von_k_061b78(void) { return fetch(0x0C061B78u); }
+/* the film's bits: r4: +0 the 32 bits at hand, +4 the next 32, +8 how many of the first are used up, +12 where the next word is, +16 a table by seven bits {length, level, zeros},
+   +20 to +40 five tables of 16 bits for the longer codes, +44 the order of the places, +48 masks. r5: +16 the first place (to write), +28 the block, +32 the weights,
+   +36 the scale, +40 the mean so far, +44 the mean's lengths, +48 what is added to twice a level */
+struct bits { u32 now, next, used, from; };
+static inline u32 shld(u32 v, s32 n) { return n >= 0 ? v << (n & 31) : (n & 31) ? v >> (32 - (n & 31)) : 0; }
+static inline s32 shad(s32 v, s32 n) { return n >= 0 ? (s32)((u32)v << (n & 31)) : (n & 31) ? v >> (32 - (n & 31)) : v >> 31; }
+static inline void taken(struct bits *b, u32 n)
+{
+    b->used += n;
+    if ((s32)b->used >= 32) { b->used -= 32; b->now = b->next << (b->used & 31); b->next = __builtin_bswap32(W(b->from)); b->from += 4; }
+    else b->now = shld(b->now, (s32)n);
+}
+/* one code but the shortest; v: the bits from the second on. Returns its length */
+static inline u32 code(u32 st, u32 v, u32 *zeros, u32 *level, u32 *minus)
+{
+    static const struct { uint8_t len, shift, table; } longer[6] = { { 11, 22, 20 }, { 13, 20, 24 }, { 14, 19, 28 }, { 15, 27, 32 }, { 16, 27, 36 }, { 17, 27, 40 } };
+    const u32 top = v >> 24;
+    if (top > 7) {
+        const u32 e = W(W(st + 16) + (top >> 1) * 4);
+        if ((e & 255) != 64) { const u32 len = e >> 16; *zeros = e & 255; *level = (u32)(int8_t)(e >> 8); *minus = shld(v, (s32)len - 33) & 1; return len; }
+        const u32 x = (v >> 11 & 0xFFFF) >> 2; s32 l = (int8_t)x; u32 len = 20;
+        *zeros = x >> 8;
+        if (!(l & 127)) { len = 28; l = (s32)((u32)l << 1 | (v >> 5 & 255)); }
+        *minus = l < 0; *level = (u32)(l < 0 ? -l : l);
+        return len;
+    }
+    int k;
+    if (top & 4) k = 0; else if (top & 2) k = 1; else if (top & 1) k = 2;
+    else { v <<= 8; if (v >> 31) k = 3; else if (v >> 30) k = 4; else k = 5; v <<= k - 2; }
+    v >>= longer[k].shift;
+    const u32 e = (u32)(s32)*(const int16_t *)P(W(st + longer[k].table) + (v & ~1u));
+    *zeros = e & 255; *level = e >> 8; *minus = v & 1;
+    return longer[k].len;
+}
+static inline void coefficient(u32 a, u32 place, u32 v, u32 minus)
+{
+    s32 x = (s32)(v * W(a + 36) * *(const uint8_t *)P(W(a + 32) + place)) >> 4;
+    x = (x - 1) | 1; if (minus) x = -x;
+    const u32 at = W(a + 28) + place * 4;
+    F(at) = (float)x;
+    SH4_WLOG(at, 4, W(at));
+}
+static inline u32 window(const struct bits *b) { return b->used ? b->now | shld(b->next, (s32)b->used - 32) : b->now; }
+static int bits_ok(u32 st, u32 a)
+{
+    if (!on() || (st & 3) || (a & 3) || !SH4_RAM1(st) || !SH4_RAM1(a) || W(st + 8) > 31 || (W(st + 12) & 3) || !SH4_RAM1(W(st + 12)) || (W(a + 28) & 7) || !SH4_RAM1(W(a + 28)) || !SH4_RAM1(W(a + 32))) return 0;
+    for (u32 i = 16; i <= 48; i += 4) if (!SH4_RAM1(W(st + i)) || (i != 44 && (W(st + i) & (i == 16 ? 3 : 1)))) return 0;
+    return 1;
+}
+static int rest(u32 st, u32 a, struct bits *b, u32 order, u32 place, int count, u32 at)
+{
+    const u32 add = W(a + 48);
+    for (;;) {
+        const u32 v = window(b); u32 zeros, level, minus, len;
+        if (v >> 31) {
+            if (!(v >> 30 & 1)) { taken(b, 2); break; }
+            len = 3, zeros = 0, level = 1, minus = v >> 29 & 1;
+        } else len = code(st, v << 1, &zeros, &level, &minus);
+        taken(b, len);
+        order += zeros + 1;
+        place = (u32)(s32)*(const int8_t *)P(order);
+        coefficient(a, place, 2 * level + add, minus);
+        place = place << 2 >> 2;
+        count += 62;
+    }
+    put(st, b->now); put(st + 4, b->next); put(st + 8, b->used); put(st + 12, b->from);
+    sh4c.r[0] = place == W(a + 16) ? place : -place;
+    return by_hand(at, count);
+}
+int von_k_060f78(void)
+{
+    const u32 st = sh4c.r[4], a = sh4c.r[5];
+    if (!bits_ok(st, a)) return 0;
+    const u32 block = W(a + 28);
+    memset(P(block), 0, 256);
+#ifdef SH4_TR_CHECK
+    for (u32 i = 0; i < 256; i += 4) SH4_WLOG(block + i, 4, 0);
+#endif
+    struct bits b = { W(st), W(st + 4), W(st + 8), W(st + 12) };
+    const u32 v = window(&b); u32 zeros = 0, level = 1, minus = v >> 30 & 1, len = 2;
+    if (!(v >> 31)) len = code(st, v << 1, &zeros, &level, &minus);
+    taken(&b, len);
+    const u32 order = W(st + 44) + zeros, place = (u32)(s32)*(const int8_t *)P(order);
+    put(a + 16, place);
+    coefficient(a, place, 2 * level + 1, minus);
+    return rest(st, a, &b, order, place << 2 >> 2, 150, 0x8C060F78u);
+}
+int von_k_060ed8(void)
+{
+    const u32 st = sh4c.r[4], a = sh4c.r[5];
+    if (!bits_ok(st, a) || !SH4_RAM1(W(a + 40)) || (W(a + 40) & 3) || !SH4_RAM1(W(a + 44))) return 0;
+    struct bits b = { W(st), W(st + 4), W(st + 8), W(st + 12) };
+    u32 v = b.now >> 16; if (b.used > 16) v |= b.next >> (48 - b.used);
+    const u32 e = *(const uint8_t *)P(W(a + 44) + (v >> 9)), size = e >> 4;
+    u32 len = e & 15, x = 0;
+    if (size) {
+        u32 m = (u32)(s32)*(const int16_t *)P(W(st + 48) + 2 * len);
+        len += size; v &= m; m = ~(m >> 1); m += v & m;
+        const s32 n = (s32)len - 16;
+        m = (u32)shad((s32)m, n); m = m << 1 | m >> 31;
+        x = (m + (u32)shad((s32)v, n)) << 3;
+    }
+    taken(&b, len);
+    const u32 mean = W(a + 40);
+    x += W(mean); put(mean, x);
+    const u32 block = W(a + 28);
+    F(block) = (float)(s32)x; SH4_WLOG(block, 4, W(block));
+    put(a + 16, 0);
+    return rest(st, a, &b, W(st + 44), 0, 90, 0x8C060ED8u);
+}
 #else
 int von_k_060bf4(void) { return 0; }
+int von_k_061718(void) { return 0; }
+int von_k_0613c4(void) { return 0; }
+int von_k_061300(void) { return 0; }
+int von_k_061950(void) { return 0; }
+int von_k_061a30(void) { return 0; }
+int von_k_061ad4(void) { return 0; }
+int von_k_061b78(void) { return 0; }
+int von_k_060ed8(void) { return 0; }
+int von_k_060f78(void) { return 0; }
 #endif
 #endif
 #endif

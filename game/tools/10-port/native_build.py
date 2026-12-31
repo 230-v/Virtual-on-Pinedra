@@ -246,7 +246,8 @@ OUT = os.path.join(ROOT, 'build', 'native')
 CC = os.environ.get('CC', 'clang')
 ARM = os.environ.get('PORT_ARM') == '1'
 OBJ = os.path.join(OUT, 'obj-arm' if ARM else 'obj')       # the two targets' objects apart: one tree builds both
-ARM_FLAGS = ['--target=arm-linux-gnueabihf', '-mcpu=cortex-a9', '-mfpu=neon', '-mfloat-abi=hard', '-fsigned-char']   # char signed as on the SH-4 and x86
+ARM_FLAGS = ['--target=arm-linux-gnueabihf', '-mcpu=cortex-a9', '-mfpu=neon', '-mfloat-abi=hard', '-fsigned-char'] + [x for x in os.environ.get('PORT_ARM_FLAGS', '').split('|') if x]   # (PORT_ARM_FLAGS: where the ARM's libraries are, tools/make_windows.py)
+# char signed as on the SH-4 and x86
 GAME_CC = [CC] + ARM_FLAGS if ARM else [CC, '--target=x86_64-linux-gnux32']
 NM = 'llvm-nm' if ARM else 'nm'
 OBJCOPY = 'llvm-objcopy' if ARM else 'objcopy'
@@ -1474,7 +1475,7 @@ def main():
                else '-Wl,--defsym=%s=0x%08X' % (n, syms[n]) for n in data]
     rsp = os.path.join(OUT, 'link.rsp')
     with open(rsp, 'w') as f:
-        f.write('\n'.join('"%s"' % x for x in objs + hobjs + defsyms))
+        f.write('\n'.join('"%s"' % x.replace(os.sep, '/') for x in objs + hobjs + defsyms))
     exe = os.path.join(OUT, os.path.basename(os.environ.get('PORT_EXE') or program_name(ROOT)[0]))
     # the binary at 0x60000000: the game's code reaches its globals (absolute symbols at 0x8C......) RIP-relative, which
     # needs them within 2 GB, and its records hold host function addresses in 32-bit words, which needs it below 4 GB
@@ -1496,7 +1497,7 @@ def main():
         sys.exit('link failed (build/native/link_errors.txt):\n' + '\n'.join(r.stderr.splitlines()[:20]))
     # (Virtual-On, 2026-12-28) libc's system calls go through __libc_do_syscall with the call's number in r12, which the linker's far jumps
     # overwrite: with a profile lld sorted the program by its calls, libc's parts 80 MB apart, and the first mmap was an illegal instruction
-    if ARM and '__libc_do_syscall' in ''.join(l for l in subprocess.run(['llvm-nm-16', exe], capture_output=True, text=True).stdout.splitlines() if 'Thunk' in l):
+    if ARM and '__libc_do_syscall' in ''.join(l for l in subprocess.run([NM, exe], capture_output=True, text=True).stdout.splitlines() if 'Thunk' in l):
         sys.exit('link: a far jump to __libc_do_syscall: this program would stop at its first system call')
     print('link: %s' % os.path.relpath(exe, ROOT))
     return 0

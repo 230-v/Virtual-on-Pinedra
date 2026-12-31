@@ -64,6 +64,13 @@ if [ -z "$PND_OSD_MAP" ] && [ -f osd.txt ] && [ -f /media/fat/pinedra/pinedra_os
     echo "run.sh: OSD lines: ${PND_OSD_MAP:-none} $(cat /tmp/von_osd_err)"
 fi
 # "dc" first: the Dreamcast version, in dc/ here with the disc's .gdi and its tracks in dc/disc/; its memory card is dc/save/vmu.bin
+# save states on the card: where MiSTer's own cores have theirs, /media/fat/savestates/$sub, or that folder on a drive or the network should it be there (MiSTer's order for its games folders). Not with SAVE=DIR (tests)
+if [ -z "$STATE_FILES" ] && [ -z "$SAVE" ]; then
+    sub=Arcade; [ "$1" = dc ] && sub=Virtual-On
+    d=/media/fat/savestates/$sub
+    for r in /media/usb0 /media/usb1 /media/usb2 /media/usb3 /media/usb4 /media/usb5 /media/network /media/fat/cifs; do [ -d "$r/savestates/$sub" ] && { d="$r/savestates/$sub"; break; }; done
+    mkdir -p "$d" && export STATE_FILES="$d/Virtual-On"
+fi
 SAVE=${SAVE:-save}                             # (another folder for tests: SAVE=DIR)
 DATA="--data data"; V=arcade
 [ "$1" = dc ] && { shift; cd dc || exit 1; mkdir -p "$SAVE"; DATA="--data disc --vmu $SAVE"; V=dc; }

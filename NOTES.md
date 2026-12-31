@@ -305,7 +305,7 @@ The menu's lines are inside the core's file (`fpga/confstr/pinedra.txt`): a new 
 - Tests that save pictures (`PND_VR2_SHOT`, `PND_SLOW_SHOT`) hold the game up over 0.1 s each: skips seen while watching them are mostly that.
 
 ## Planned: the Dreamcast disc's music in the arcade game
-Agreed with the user, for after the arcade release candidate, together with the Dreamcast port's CD audio player. `music=arcade|dreamcast` beside `graphics=`; the tracks from the player's own disc.
+Planned for after the arcade release candidate, together with the Dreamcast port's CD audio player. `music=arcade|dreamcast` beside `graphics=`; the tracks from the player's own disc.
 To find out: where the game asks its sound driver for a tune, its end, its fades; which track is which tune; which sound chip channels are the music's, to silence those alone.
 
 ## To test: the memory card in machine select
@@ -424,3 +424,11 @@ Watched by the player on the MiSTer (2026-12-29, the program of the install pack
 - Cheats (`vo_cheats`, `pnd_speed.c`), both versions: Enemy Idle (record +20h+1 = 8, the game's own "nobody steers"), Infinite Time (round counter 0C1A0284 / 8CCF0284 held), One Hit Kills also empties the enemy's V-Armour (+1D4 arcade, +1D8 Dreamcast).
 - Region (arcade): the game asks the BIOS once (0C032B88), only for its warning screen: every region but Japan starts without it (`von_k_032b88`, `VO_REGION`).
 - Sound: a voice's first sample was left out at key on; coded (ADPCM) voices then ran at a wrong scale and off centre (the Dreamcast version's "game over"). Fixed in `key_on`, `aica.c`.
+
+## 1.1: no game code in the program (2026-12-31)
+- `game/translator/rt/sh4_jit.c` translates the SH-4 code for the ARM while the game runs, piece by piece as it is come to; `game/port/runtime/aica_jit.h` does the same for the sound processor's program. `VON_JIT=1 von_tr.py`
+  builds with it; it needs no game files (`port/jit_blocks.txt`: the program's size and a sum for each of its loaded parts). The way through C (`sh4tr.py`) stays for the PC build and for comparing.
+- `SH4_TR_CHECK` compares translated calls with the interpreter, call by call; the hand-written routines of `von_kernel.c` went through it: no difference left.
+- The Dreamcast version's film: four more of its decoder's routines by hand: 33.4 ms a picture, its full 30 a second (38.6 before). `FILM_LOG=FILE` writes when each picture is done; "late pictures" say nothing during the film.
+- Long runs on the MiSTer: Dreamcast 25 minutes, arcade 15 minutes, no fault. Fights 57 to 60 fps in both.
+- `releases/TAG.sha256`: the programs tested on the MiSTer; GitHub builds from this source and publishes only the same ones.

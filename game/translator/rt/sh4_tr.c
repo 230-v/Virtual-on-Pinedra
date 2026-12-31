@@ -92,9 +92,9 @@ static int native_differs(const struct sh4_regs *a, const struct sh4_regs *b, co
 int sh4_tr_check_due(u32 entry)
 {
     if (von_native) {
-        static unsigned n[10]; static int every;
+        static unsigned n[20]; static int every;
 #if defined(PORT_DC)
-        const int k = entry == 0x8C060BF4 ? 0 : entry == 0x8C015DF4 ? 1 : entry == 0x8C0167C0 ? 2 : entry == 0x8C017150 ? 3 : entry == 0x8C015D20 ? 4 : entry == 0x8C014F06 ? 5 : entry == 0x8C015C60 ? 6 : entry == 0x8C015B42 ? 7 : entry == 0x8C19D394 ? 8 : entry == 0x8C19B7D0 ? 9 : -1;
+        const int k = entry == 0x8C060BF4 ? 0 : entry == 0x8C061718 ? 9 : entry == 0x8C0613C4 ? 10 : entry == 0x8C061300 ? 11 : entry == 0x8C061950 ? 12 : entry == 0x8C061A30 ? 15 : entry == 0x8C061AD4 ? 16 : entry == 0x8C061B78 ? 17 : entry == 0x8C060ED8 ? 13 : entry == 0x8C060F78 ? 14 : entry == 0x8C015DF4 ? 1 : entry == 0x8C0167C0 ? 2 : entry == 0x8C017150 ? 3 : entry == 0x8C015D20 ? 4 : entry == 0x8C014F06 ? 5 : entry == 0x8C015C60 ? 6 : entry == 0x8C015B42 ? 7 : entry == 0x8C19D394 ? 8 : entry == 0x8C19B7D0 ? 9 : -1;
 #else
         const int k = entry == 0x0C024780 ? 0 : entry == 0x0C024950 ? 1 : entry == 0x0C025360 ? 2 : entry == 0x0C025CF0 ? 3 : entry == 0x0C024880 ? 4 : entry == 0x0C023966 ? 5 : entry == 0x0C0246C0 ? 6 : entry == 0x0C0245C2 ? 7 : entry == 0x0C039B30 ? 8 : entry == 0x0C0360D0 ? 9 : -1;
 #endif
@@ -182,7 +182,7 @@ int sh4_tr_check_run(u32 entry)
         sh4_tr_fn f = sh4_tr_at(sh4c.pc);
         if (sh4c.pc == SENTINEL || ++turns > 3000000ul) break;
         if (turns == 1000000ul) fprintf(stderr, "sh4_tr: check %08X: long in the translated run, at %08X\n", entry, sh4c.pc);
-        if (f) f(); else sh4_step(0);
+        if (f) sh4_tr_enter(f); else sh4_step(0);
     }
     sh4_wlog_on = 0;
     hw_check_ns = 0;

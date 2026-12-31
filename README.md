@@ -7,21 +7,29 @@
 
 Both have save states, cheats, a pause and a reset in the MiSTer's menu. Not tested on a CRT yet.
 
-## Make it and play
+## Install and play
 
-The zip on the [release page](https://github.com/230-v/Virtual-on-Pinedra/releases) has the MiSTer's scripts and folders, but not the game's two programs: those hold the game's own code, translated, so everyone makes theirs from their own game files. On a Linux PC with podman, python3 and zip:
+1. Download `virtual-on-mister-VERSION.zip` from the [release page](https://github.com/230-v/Virtual-on-Pinedra/releases) and unzip it onto the SD card.
+2. Add your own game files, for one version or both:
+   - arcade: `vonot.zip` and `naomi.zip` from a current MAME set, as they are, into `games/virtualon`;
+   - Dreamcast: your disc image of the US release, the `.gdi` file with its tracks, into `games/virtualon/dc/disc`.
+3. Start **virtual-on** or **virtual-on-dreamcast** from the MiSTer's Scripts menu.
 
-    ./make.sh FOLDER_WITH_THE_ZIPS "YOUR DISC.gdi"
+Pinedra with its SPEC VR2 core (0.3.0 or later) has to be on the MiSTer. The controls and the menu: **[PLAY.md](PLAY.md)**.
 
-- `FOLDER_WITH_THE_ZIPS`: with `vonot.zip` and `naomi.zip` from a current MAME set, for the arcade version.
-- `YOUR DISC.gdi`: your own disc image of the US release with its tracks beside it, for the Dreamcast version.
+## No game code
 
-Give one or both. About 15 minutes later there is a `virtual-on-pinedra-install.zip`: unzip it onto the SD card, add your game files, and start **virtual-on** or **virtual-on-dreamcast** from the Scripts menu. Please keep that zip to yourself.
-Where the files go, which Pinedra core, and the controls: **[PLAY.md](PLAY.md)**.
+This repository and its downloads contain no game code or data. You supply your own game files; the program translates the game's code for the MiSTer's processor while it runs (`game/translator/rt/sh4_jit.c`, and `game/port/runtime/aica_jit.h` for the sound processor). Some of the busiest 3D routines are written by hand (`game/translator/rt/von_kernel.c`). No game, BIOS or Pinedra files are included.
 
-No game, BIOS or Pinedra files are included.
+## Build it
 
-For a build on the PC: `game/build.sh -t`, then `game/play.sh`; `dcvo/build.sh -t` (after `make_inputs.py` in `game/tools/10-port/` or `dcvo/`). `NOTES.md` has the findings, `results/` the measurements.
+On Linux with podman and zip; no game files are needed:
+
+    ./make.sh
+
+It makes the release's two files: the zip for the SD card and the package for Pinedra Collection. GitHub builds the published ones from this same source (`.github/workflows/release.yml`).
+
+`NOTES.md` has the findings, `results/` the measurements. For a build on the PC, from your own game files: `make_inputs.py` in `game/tools/10-port/` or `dcvo/`, then `game/build.sh -t` or `dcvo/build.sh -t`.
 
 ## Whose is what
 

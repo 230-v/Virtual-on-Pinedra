@@ -237,6 +237,7 @@ void state_init(void)
     if (getenv("STATE_REFUSED")) say("State could not be loaded"), say_till = 1200;      /* (the start script, after a load that ended with 2: the game from its beginning instead) */
     if (e && (q = strchr(e, ':'))) { want_at = strtoul(e, 0, 10); snprintf(want_name, sizeof want_name, "%s", q + 1); state_wanted |= 1; }
 }
+void state_ask(const char *file) { want_at = 0; snprintf(want_name, sizeof want_name, "%s", file); state_wanted |= 1; }     /* (tests) */
 void hw_clocks_on(uint64_t ns);
 int pvr_state_quiet(void), pnd_vr2_state_quiet(void), port_in_interrupt(void);
 void pnd_models_wait(void);
@@ -278,8 +279,12 @@ extern const char *port_vmu_dir;                 /* --vmu DIR: the save folder (
 static void slot_name(char *b, size_t n, int slot, int ram)
 {
     const char *d = port_vmu_dir ? port_vmu_dir : port_save_dir(); uint32_t h = 2166136261u; for (const char *q = d; *q; q++) h = (h ^ (uint8_t)*q) * 16777619u;
+    const char *e = getenv("STATE_FILES");       /* (the start script: DIR/GAME, where MiSTer's own cores have theirs, /media/fat/savestates: DIR/GAME_1.ss to _4) */
+    if (!ram && e && *e) { snprintf(b, n, "%s_%d.ss", e, slot + 1); return; }
     if (ram) snprintf(b, n, "/tmp/%s_%08x_state%d.st", PORT_NAME, h, slot + 1); else snprintf(b, n, "%s/state%d.st", d, slot + 1);      /* (h: another save folder has states of its own) */
 }
+/* where the card's copies were until 2026-12-31, beside the player's saves: still read when the slot is empty in the new place */
+static void slot_old(char *b, size_t n, int slot) { snprintf(b, n, "%s/state%d.st", port_vmu_dir ? port_vmu_dir : port_save_dir(), slot + 1); }
 static long room_kb(void)                        /* the machine's free memory */
 {
     char l[128]; long kb = 1 << 30; FILE *f = fopen("/proc/meminfo", "r");
@@ -311,6 +316,7 @@ void state_slot(int load, int slot)              /* slot 0..3: F1 to F4 (aim.c) 
     char b[512], c[512]; slot_name(b, sizeof b, slot, 1); slot_name(c, sizeof c, slot, 0);
     if (writing || state_wanted & 1) { say("Still saving"); return; }
     if (load) {
+        if (access(c, R_OK)) slot_old(c, sizeof c, slot);
         if (access(b, R_OK)) memcpy(b, c, sizeof b);
         if (access(b, R_OK)) { snprintf(text, sizeof text, "State %d is empty", slot + 1); say(text); return; }
         if (!state_fits(b)) {                    /* the game goes on; the card's copy may be whole */

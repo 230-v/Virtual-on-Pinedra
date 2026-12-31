@@ -128,6 +128,43 @@ void von_blocks_state(void)
     fprintf(stderr, "state: code blocks: %s %s\n", sh4_ov_name(sh4_ov_id), name[1]);
 }
 #endif
+#elif defined(GAME_BLOCK_AT) && __has_include("sh4_jit_blocks.h")
+/* the code is made while the game runs (sh4_jit.c): here only which block it is, by a sum of its beginning, for those who ask by name */
+#include "sh4_tr.h"
+#include "sh4_jit_blocks.h"                      /* sh4_jit_blocks[]: name, sum */
+int sh4_ov_id;
+static int loading;
+static unsigned long long sum_(void) { unsigned long long h = 0xCBF29CE484222325ull; const uint32_t *q = (const uint32_t *)(uintptr_t)(GAME_BLOCK_AT | 0x80000000u); for (unsigned i = 0; i < SH4_JIT_SUM / 4; i++) h = (h ^ q[i]) * 0x100000001B3ull; return h; }
+const char *sh4_ov_name(int id) { return id ? sh4_jit_blocks[id - 1].name : "-"; }
+int sh4_ov_at(u32 pc) { (void)pc; return sh4_ov_id; }
+const char *von_block_name(void) { return sh4_ov_id ? sh4_jit_blocks[sh4_ov_id - 1].name : ""; }
+int von_block_is_title(void) { return !__builtin_strncmp(von_block_name(), "ZOPEN", 5); }
+int von_block_is_game(void) { return !__builtin_strncmp(von_block_name(), "ZGAME", 5); }
+extern unsigned long von_n_blocks, port_frames;
+void von_block_event(u32 at)
+{
+    von_n_blocks++;
+    sh4_jit_gone();
+    if (at == GAME_BLOCK_LOADER) { sh4_ov_id = 0; loading = 1; return; }
+    if (!loading) return;
+    const unsigned long long h = sum_();
+    for (unsigned i = 0; i < sizeof sh4_jit_blocks / sizeof sh4_jit_blocks[0]; i++) if (sh4_jit_blocks[i].sum == h) sh4_ov_id = (int)i + 1;
+    loading = 0;
+    if (getenv("VON_BLOCKS")) fprintf(stderr, PORT_NAME ": frame %lu: code block %s\n", port_frames, sh4_ov_id ? von_block_name() : "not known");
+}
+#ifdef PORT_STATES
+void st_do(void *p, uint32_t n);
+int st_loading(void);
+void von_blocks_state(void)                      /* (as below: by name, so that states go from one kind of build to the other) */
+{
+    char name[2][32] = { "", "" }; int l = loading;
+    snprintf(name[0], 32, "%s", von_block_name());
+    st_do(name, sizeof name); st_do(&l, sizeof l);
+    if (!st_loading()) return;
+    loading = l; sh4_ov_id = 0; sh4_jit_gone();
+    for (unsigned i = 0; name[0][0] && i < sizeof sh4_jit_blocks / sizeof sh4_jit_blocks[0]; i++) if (!__builtin_strcmp(sh4_jit_blocks[i].name, name[0])) sh4_ov_id = (int)i + 1;
+}
+#endif
 #else
 void von_block_event(u32 at) { (void)at; }
 const char *von_block_name(void) { return ""; }

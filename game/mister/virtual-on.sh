@@ -3,7 +3,7 @@
 # vonot.zip and naomi.zip, then it starts the game. To remove it: delete this file and the folder games/virtualon.
 FAT=/media/fat; D=$FAT/games/virtualon
 stop() { echo; echo "$*"; sleep 12; exit 1; }
-[ -f "$D/run.sh" ] && [ -f "$D/von.mister" ] || stop "The game's program is missing. You make it from your own game files on a PC: see github.com/230-v/Virtual-on-Pinedra"
+[ -f "$D/run.sh" ] && [ -f "$D/von.mister" ] || stop "The game's program is missing: unpack the zip from github.com/230-v/Virtual-on-Pinedra/releases onto the SD card again."
 [ -f "$FAT/pinedra/vr2core/Pinedra SPEC VR2.rbf" ] || stop "The Pinedra GPU with its SPEC VR2 core is needed. Install it first, then start this again."
 pidof von.mister > /dev/null && stop "Virtual-On is already running."
 if [ ! -f "$D/data/rom.bin" ]; then
