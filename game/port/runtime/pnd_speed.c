@@ -570,6 +570,34 @@ int pnd_core(int role)
     if (swap < 0) { const char *e = getenv("PND_SWAP_CORES"); swap = e && atoi(e) > 0; }
     return swap ? 1 - role : role;
 }
+static void *hold_files(void *large)                 /* 0: the program and its libraries; 1: large files of data */
+{
+    FILE *f = fopen("/proc/self/maps", "r");
+    char line[512];
+    static struct { unsigned long a, n; } big[16]; int nbig = 0;
+    const int which = large != 0;
+    struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
+    if (which) { cpu_set_t set; CPU_ZERO(&set); CPU_SET(pnd_core(1), &set); pthread_setaffinity_np(pthread_self(), sizeof set, &set); }
+    while (f && fgets(line, sizeof line, f)) {
+        unsigned long a, b;
+        char perms[8], path[384];
+        path[0] = 0;
+        if (sscanf(line, "%lx-%lx %7s %*s %*s %*s %383s", &a, &b, perms, path) == 4 && path[0] == '/' &&
+            strncmp(path, "/dev/", 5) != 0 && strncmp(path, "/memfd", 6) != 0 && !strstr(line, "(deleted)") &&
+            perms[0] == 'r' && perms[3] != 's') {
+            const int data = perms[2] != 'x' && b - a > (32u << 20) && strstr(path, ".bin");
+            if (data != which) continue;
+            if (!data) mlock((void *)a, b - a);
+            else if (nbig < 16) big[nbig].a = a, big[nbig++].n = b - a;
+        }
+    }
+    if (f)
+        fclose(f);
+    for (int i = 0; i < nbig; i++) mlock((void *)big[i].a, big[i].n);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    fprintf(stderr, "pnd_place: %s held in memory after %.1f s\n", which ? "the large files" : "the program", (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9);
+    return 0;
+}
 void pnd_place(int core, int realtime)
 {
     /* The program's code held in memory (the game thread's call, once; PND_MLOCK=0: not). The program's and its
@@ -584,19 +612,11 @@ void pnd_place(int core, int realtime)
         const char *m = getenv("PND_MLOCK");
         if (!locked && !(m && m[0] == '0')) {
             locked = 1;
-            FILE *f = fopen("/proc/self/maps", "r");
-            char line[512];
-            while (f && fgets(line, sizeof line, f)) {
-                unsigned long a, b;
-                char perms[8], path[384];
-                path[0] = 0;
-                if (sscanf(line, "%lx-%lx %7s %*s %*s %*s %383s", &a, &b, perms, path) == 4 && path[0] == '/' &&
-                    strncmp(path, "/dev/", 5) != 0 && strncmp(path, "/memfd", 6) != 0 && !strstr(line, "(deleted)") &&
-                    perms[0] == 'r' && perms[3] != 's')
-                    mlock((void *)a, b - a);
-            }
-            if (f)
-                fclose(f);
+            /* by a thread of its own (2026-12-31): this one gets the ticker's signal all the time, and each breaks mlock() off, which begins again: with the NAOMI ROM's 117 MB not in the page
+               cache a restored state came after more than 11 s, now after 5 to 7. The program is waited for, a large file of data (over 32 MB) is not */
+            pthread_t t; if (!pthread_create(&t, 0, hold_files, (void *)0)) pthread_join(t, 0);
+            pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+            pthread_create(&t, &at, hold_files, (void *)1);
         }
     }
     const char *e = getenv("PND_PIN");

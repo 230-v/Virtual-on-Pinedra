@@ -58,7 +58,7 @@ For two players choose Versus.
 | Line | What it does |
 |---|---|
 | Cheats | *Invincible* and *One Hit Kills* for each player (P1, P2); *Enemy Idle*: the computer's machine stands still, for training; *Infinite Time*: the round's clock stops. All off to begin with. |
-| Savestate Slot, Save state, Restore state | four save states. On a keyboard: Alt-F1 saves, F1 restores. *Savestates to SDCard: Off* keeps them in memory only, until the MiSTer is switched off. |
+| Savestate Slot, Save state, Restore state | four save states. On a keyboard: Alt-F1 saves, F1 restores. *Savestates to SDCard: Off* keeps them in memory only, until the MiSTer is switched off. "State 1 saved" appears when it is written; do not switch off before. A state that cannot be loaded says so and the game goes on. |
 | FPS Counter | the frame rate, on the screen |
 | Region | arcade version only: Japan, USA or Export; the game starts again |
 | Pause | the game stands still until you switch it off again |
@@ -74,7 +74,8 @@ For two players choose Versus.
 - Not quite at full speed: the first seconds of a fight. The slow motion when a machine is destroyed is the game's own.
 - Dreamcast version: the opening film shows about 26 new pictures a second of its 30. Watched on a MiSTer from start to end: it looks right, and the music ends when it should.
 - Arcade version: two players (two linked cabinets) is not supported. Played through to the credits.
-- Arcade version: restoring a save state takes about 12 seconds. The Dreamcast version's is quick.
+- Arcade version: restoring a save state takes a few seconds, and longer (some 12 seconds) when the game's files have to be read from the SD card again. The Dreamcast version's is quick.
+- Not tested on a CRT yet. It may work; reports are welcome.
 - Dreamcast version: newer than the arcade one. All 14 machines and the whole game with its ending have been played through by the test player. Loading stops the picture for 0.3 to 1.4 seconds; much of that is the pace of the original disc drive. Its memory card is `games/virtualon/dc/save/vmu.bin`: settings, scores and replays are kept there (choose Port A, Socket 1). Copy that file to keep a backup.
 - If one does not start, look at `games/virtualon/log.txt` (arcade) or `games/virtualon/dc/log.txt` (Dreamcast).
 - To remove them, delete `Scripts/virtual-on.sh`, `Scripts/virtual-on-dreamcast.sh` and `games/virtualon`.

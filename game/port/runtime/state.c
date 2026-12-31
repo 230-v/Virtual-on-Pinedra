@@ -81,6 +81,13 @@ static int unpack(const uint8_t *in, size_t n, uint8_t *out, size_t want)       
     }
     return o == want;
 }
+/* the whole of it is where it belongs, the card if it goes there: said then, not before (2026-12-31) */
+static void say_saved(const char *name)
+{
+    static char t[40]; const char *q = strrchr(name, '.');
+    if (q && q > name && q[-1] >= '1' && q[-1] <= '4') snprintf(t, sizeof t, "State %c saved", q[-1]); else snprintf(t, sizeof t, "State saved");
+    say(t);
+}
 static void *write_out(void *u)
 {
     (void)u;
@@ -107,7 +114,7 @@ static void *write_out(void *u)
     if (o) fsync(fileno(o));
     if (!o || fclose(o) || no || rename(part, want_name)) no = 1, perror(want_name), remove(part);
     fprintf(stderr, "state: %s %s, %zu KB, written in %.1f s\n", want_name, no ? "NOT written" : "is written", sum >> 10, (double)(ns() - from) / 1e9);
-    if (no) say("State not saved");             /* (done: no word of it, as in the PSX core) */
+    if (no) say("State not saved"); else if (!card[0]) say_saved(want_name);
     char from_[512]; memcpy(from_, want_name, sizeof from_);
     munmap(mem, MEM_MAX); writing = 0;
     if (no || !card[0]) return 0;
@@ -117,14 +124,23 @@ static void *write_out(void *u)
     const uint64_t c0 = ns(); pid_t k; int st = -1;
     char *av[] = { "sh", "-c", "cp \"$0\" \"$1.new\" && sync \"$1.new\" && mv \"$1.new\" \"$1\"", from_, card, 0 };
     if (posix_spawnp(&k, "sh", 0, 0, av, environ) || waitpid(k, &st, 0) != k || st) { fprintf(stderr, "state: %s NOT written to the card\n", card); say("State not saved to SDCard"); }
-    else fprintf(stderr, "state: %s is on the card after %.1f s\n", card, (double)(ns() - c0) / 1e9);
+    else { fprintf(stderr, "state: %s is on the card after %.1f s\n", card, (double)(ns() - c0) / 1e9); say_saved(card); }
     pthread_mutex_unlock(&one);
     return 0;
+}
+/* a file looked through while the game goes on, before it is ended for a restore (state_fits): the same walk as a save, but each part's length only compared with the file's. No part's saving changes
+   anything, so nor does this */
+static int looking;
+static void look(uint32_t n)
+{
+    uint32_t k = 0;
+    if (!bad && (fread(&k, 4, 1, f) != 1 || k != n || fseek(f, (long)n, SEEK_CUR))) { fprintf(stderr, "state: a part of %u bytes where %u are wanted\n", k, n); bad = 1; }
 }
 void st_do(void *p, uint32_t n)
 {
     uint32_t k = n;
     if (bad) return;
+    if (looking) { look(n); return; }
     if (loading) {
         if (fread(&k, 4, 1, f) != 1 || k != n || fread(p, 1, n, f) != n) { fprintf(stderr, "state: a part of %u bytes where %u are wanted\n", k, n); bad = 1; }
     } else put(&k, 4), put(p, n);
@@ -135,6 +151,14 @@ static void pages(uint32_t at, uint32_t size)
     static uint32_t buf[1024];
     volatile uint32_t *const m = (volatile uint32_t *)(uintptr_t)port_hi(at);
     uint32_t head[2] = { at, size }, was[2] = { at, size };
+    if (looking) {
+        if (bad || fread(&head[0], 4, 1, f) != 1 || head[0] != 8 || fread(head, 8, 1, f) != 1 || head[0] != at || head[1] != size) { bad = 1; return; }
+        for (uint32_t p = 0, last = 0, n = 0;; n++, last = p) {
+            if (fread(&p, 4, 1, f) != 1) { bad = 1; return; }
+            if (p == ~0u) return;
+            if (p >= size / 4096u || (n && p <= last) || fseek(f, 4096, SEEK_CUR)) { bad = 1; return; }
+        }
+    }
     const int sparse = at >= 0xFF000000u, regs = sparse || size <= 0x10000u;        /* (16 MB of which a few pages are used) */
     st_do(head, 8);
     if (head[0] != was[0] || head[1] != was[1]) bad = 1;
@@ -192,9 +216,25 @@ static void all(void)
     pvr_state();
     hw_state();                                  /* last: the clocks go on from here */
 }
+/* 1: NAME is a whole state that this program can load */
+static int state_fits(const char *name)
+{
+    uint32_t m = 0; long end, at;
+    if (!(f = fopen(name, "rb"))) return 0;
+    setvbuf(f, 0, _IOFBF, 8192);
+    looking = 1; loading = bad = 0;
+    if (fread(&m, 4, 1, f) != 1 || (m != MAGIC && m != PACKED)) bad = 1;
+    else if (m == MAGIC) {
+        all(); at = ftell(f); fseek(f, 0, SEEK_END); end = ftell(f);
+        if (at != end) bad = 1;                  /* (cut off, or more in it than this program knows) */
+    }
+    fclose(f); f = 0; looking = 0; m = (uint32_t)bad; bad = 0;
+    return !m;
+}
 void state_init(void)
 {
     const char *e = getenv("STATE_SAVE"), *q;
+    if (getenv("STATE_REFUSED")) say("State could not be loaded"), say_till = 1200;      /* (the start script, after a load that ended with 2: the game from its beginning instead) */
     if (e && (q = strchr(e, ':'))) { want_at = strtoul(e, 0, 10); snprintf(want_name, sizeof want_name, "%s", q + 1); state_wanted |= 1; }
 }
 void hw_clocks_on(uint64_t ns);
@@ -273,6 +313,12 @@ void state_slot(int load, int slot)              /* slot 0..3: F1 to F4 (aim.c) 
     if (load) {
         if (access(b, R_OK)) memcpy(b, c, sizeof b);
         if (access(b, R_OK)) { snprintf(text, sizeof text, "State %d is empty", slot + 1); say(text); return; }
+        if (!state_fits(b)) {                    /* the game goes on; the card's copy may be whole */
+            const int other = strcmp(b, c) && state_fits(c);
+            fprintf(stderr, "state: %s cannot be loaded\n", b);
+            if (!other) { snprintf(text, sizeof text, "State %d could not be loaded", slot + 1); say(text); return; }
+            memcpy(b, c, sizeof b);
+        }
         char l[96]; snprintf(l, sizeof l, "/tmp/%s_load", PORT_NAME);
         FILE *f = fopen(l, "w"); if (!f) return;
         fprintf(f, "%s\n", b); fclose(f);

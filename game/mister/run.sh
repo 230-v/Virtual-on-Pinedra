@@ -73,8 +73,9 @@ while :; do
     wait $pid; s=$?
     kill -0 $pid 2> /dev/null && { wait $pid; s=$?; }
     case $s in
-    9) unset STATE_LOAD; echo "run.sh: reset" ;;                  # "Reset" in the OSD (aim.c): once more
-    10) STATE_LOAD="$(cat /tmp/$([ $V = dc ] && echo dcvo || echo von)_load)"; export STATE_LOAD; echo "run.sh: $STATE_LOAD" ;;     # "Restore state" (state.c)
+    9) unset STATE_LOAD STATE_REFUSED; echo "run.sh: reset" ;;                  # "Reset" in the OSD (aim.c): once more
+    10) unset STATE_REFUSED; STATE_LOAD="$(cat /tmp/$([ $V = dc ] && echo dcvo || echo von)_load)"; export STATE_LOAD; echo "run.sh: $STATE_LOAD" ;;     # "Restore state" (state.c)
+    2) [ "$STATE_LOAD" ] || break; unset STATE_LOAD; export STATE_REFUSED=1; echo "run.sh: the state could not be loaded: from the beginning" ;;     # (state.c)
     *) break ;;
     esac
 done

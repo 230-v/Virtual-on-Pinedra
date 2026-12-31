@@ -5,7 +5,7 @@
 - **Arcade** (NAOMI, ver. 5.66): all 14 machines and all 17 stages run, played through to the credits; most fights at or near 60 frames a second.
 - **Dreamcast** (US release): all 14 machines and the whole game with its ending played through; fights at or near 60 frames a second, saving to its memory card, and two players on a split screen.
 
-Both have save states, cheats, a pause and a reset in the MiSTer's menu.
+Both have save states, cheats, a pause and a reset in the MiSTer's menu. Not tested on a CRT yet.
 
 ## Make it and play
 
